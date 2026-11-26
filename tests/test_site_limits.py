@@ -116,6 +116,44 @@ class SharedKeyLimitTest(SiteTestCase):
             self.assertEqual(self.client.get("/api/site").json(), {"shared_key_minutes": 10, "max_shared_key_runs": 20, "label": None})
 
 
+class PublicSiteTest(SiteTestCase):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.dict(server._shared_key_starts, clear=True)
+        patch.start(); self.addCleanup(patch.stop)
+
+    def start_from(self, address, payload, expected=200):
+        client = TestClient(server.app, client=(address, 50000))
+        response = client.post("/api/run", json=payload)
+        self.assertEqual(response.status_code, expected, response.text)
+        return response.json()
+
+    def test_shared_key_runs_per_day_per_address(self):
+        with mock.patch.object(server, "SHARED_KEY_RUNS_PER_DAY", 2):
+            self.start_from("1.1.1.1", SHARED_KEY_RUN)
+            self.start_from("1.1.1.1", SHARED_KEY_RUN)
+            self.assertIn("2 runs a day", self.start_from("1.1.1.1", SHARED_KEY_RUN, expected=429)["detail"])
+            self.start_from("1.1.1.1", OWN_KEY_RUN)  # own keys are not counted
+            self.start_from("8.8.8.8", SHARED_KEY_RUN)  # other addresses have their own count
+            # a day later the address may start again
+            server._shared_key_starts["1.1.1.1"] = type(server._shared_key_starts["1.1.1.1"])(
+                t - server.SHARED_KEY_DAY_SECONDS - 1 for t in server._shared_key_starts["1.1.1.1"])
+            self.start_from("1.1.1.1", SHARED_KEY_RUN)
+
+    def test_no_daily_limit_by_default(self):
+        for _ in range(4):
+            self.start_from("1.1.1.1", SHARED_KEY_RUN)
+
+    def test_form_options_only(self):
+        with mock.patch.object(server, "FORM_OPTIONS_ONLY", True):
+            for extra in ({"pacing": False}, {"pipeline": "classic"}, {"facts_multiplier": 3.0}, {"facts_multiplier": 1.5}):
+                with self.subTest(extra=extra):
+                    self.assertIn("not available", self.start({**SHARED_KEY_RUN, **extra}, expected=400)["detail"])
+            for facts in (0.5, 1, 2):
+                self.start({**SHARED_KEY_RUN, "facts_multiplier": facts})
+        self.start({**SHARED_KEY_RUN, "pacing": False})  # allowed where the setting is off
+
+
 class RunSettingsTest(SiteTestCase):
     def test_settings_without_key_or_bookkeeping(self):
         run_dir = self.make_run("r1")

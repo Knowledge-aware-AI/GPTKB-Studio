@@ -100,6 +100,14 @@ MAX_SHARED_KEY_RUNS = _env_int("MINIGPTKB_MAX_SHARED_KEY_RUNS")
 # A label the page shows under the app name (the sandbox sets "Sandbox"), so
 # it is clear which site one is on.
 SITE_LABEL = os.environ.get("MINIGPTKB_SITE_LABEL", "").strip() or None
+# A public instance can limit how often one address starts runs on the shared
+# key (per 24 hours; counted in memory only, so no addresses are stored), and
+# refuse run settings that the form does not offer (pacing off, the classic
+# pipeline, other numbers of facts per entity): those are for experiments
+# through the API, on an internal instance.
+SHARED_KEY_RUNS_PER_DAY = _env_int("MINIGPTKB_SHARED_KEY_RUNS_PER_DAY")
+FORM_OPTIONS_ONLY = os.environ.get("MINIGPTKB_FORM_OPTIONS_ONLY", "").strip() == "1"
+FORM_FACTS_MULTIPLIERS = (0.5, 1.0, 2.0)
 
 RUNS_DIR.mkdir(parents=True, exist_ok=True)
 MP_CONTEXT = mp.get_context("spawn")
@@ -1200,7 +1208,43 @@ def _active_shared_key_runs() -> int:
         )
 
 
-def _apply_shared_key_limits(request: RunRequest, pipeline: str, run_dir: Path) -> int | None:
+_shared_key_starts: dict[str, deque[float]] = defaultdict(deque)
+SHARED_KEY_DAY_SECONDS = 24 * 3600
+
+
+def _check_shared_key_quota(client: str | None) -> None:
+    """Refuses a start or resume on the shared key when `client` has used up
+    its SHARED_KEY_RUNS_PER_DAY. Called under _shared_key_slots_lock."""
+    if SHARED_KEY_RUNS_PER_DAY is None or not client:
+        return
+    starts = _shared_key_starts[client]
+    now = time.monotonic()
+    while starts and now - starts[0] > SHARED_KEY_DAY_SECONDS:
+        starts.popleft()
+    if len(starts) >= SHARED_KEY_RUNS_PER_DAY:
+        raise HTTPException(
+            status_code=429,
+            detail=f"This demo allows {SHARED_KEY_RUNS_PER_DAY} runs a day with the free shared ScaDS.AI key. "
+                   "Please try again tomorrow, or use your own API key.",
+        )
+
+
+def _count_shared_key_start(client: str | None) -> None:
+    if SHARED_KEY_RUNS_PER_DAY is not None and client:
+        _shared_key_starts[client].append(time.monotonic())
+
+
+def _check_form_options(request: RunRequest, resume: bool = False) -> None:
+    """On a public instance (FORM_OPTIONS_ONLY), refuses settings the form
+    cannot produce."""
+    if not FORM_OPTIONS_ONLY:
+        return
+    if (not request.pacing or (not resume and request.pipeline != CURRENT_PIPELINE)
+            or request.facts_multiplier not in FORM_FACTS_MULTIPLIERS):
+        raise HTTPException(status_code=400, detail="This option is not available on this site.")
+
+
+def _apply_shared_key_limits(request: RunRequest, pipeline: str, run_dir: Path, client: str | None = None) -> int | None:
     """Enforces this site's shared-key limits on a run about to start or
     resume; returns the seconds the run may still use the key, or None when
     it does not use the shared key or there is no time limit. A runtime
@@ -1214,7 +1258,9 @@ def _apply_shared_key_limits(request: RunRequest, pipeline: str, run_dir: Path) 
             status_code=503,
             detail="The demo is busy right now. Please try again in a few minutes, or use your own API key.",
         )
+    _check_shared_key_quota(client)
     if SHARED_KEY_RUN_SECONDS is None:
+        _count_shared_key_start(client)
         return None
     remaining = math.floor(SHARED_KEY_RUN_SECONDS - _shared_key_seconds_used(run_dir))
     if remaining < 1:
@@ -1225,6 +1271,7 @@ def _apply_shared_key_limits(request: RunRequest, pipeline: str, run_dir: Path) 
         )
     if request.max_runtime_seconds is None or request.max_runtime_seconds > remaining:
         request.max_runtime_seconds = remaining
+    _count_shared_key_start(client)
     return remaining
 
 
@@ -1687,7 +1734,8 @@ def bulk_move_runs(request: BulkMoveRequest) -> dict[str, Any]:
 
 
 @app.post("/api/run", dependencies=[Depends(rate_limited(_run_control_limiter))])
-def start_run(request: RunRequest) -> dict[str, Any]:
+def start_run(request: RunRequest, http_request: Request) -> dict[str, Any]:
+    _check_form_options(request)
     run_id = uuid.uuid4().hex[:10]
     run_dir = RUNS_DIR / run_id
     html_index_url = f"/runs/{run_id}/html/index.html"
@@ -1696,7 +1744,7 @@ def start_run(request: RunRequest) -> dict[str, Any]:
     if request.folder_id and _folder_is_locked(request.folder_id):
         raise HTTPException(status_code=403, detail=LOCKED_FOLDER_DETAIL)
     with _shared_key_slots_lock:
-        shared_key_seconds = _apply_shared_key_limits(request, pipeline, run_dir)
+        shared_key_seconds = _apply_shared_key_limits(request, pipeline, run_dir, _client_key(http_request))
         config_data = _runner_config(request, pipeline)
         run_dir.mkdir(parents=True, exist_ok=True)
         started_at = datetime.now().isoformat(timespec="seconds")
@@ -1722,7 +1770,8 @@ def start_run(request: RunRequest) -> dict[str, Any]:
 
 
 @app.post("/api/runs/{run_id}/resume", dependencies=[Depends(rate_limited(_run_control_limiter))])
-def resume_historical_run(run_id: str, request: RunRequest) -> dict[str, Any]:
+def resume_historical_run(run_id: str, request: RunRequest, http_request: Request) -> dict[str, Any]:
+    _check_form_options(request, resume=True)
     if _is_run_active(run_id):
         raise HTTPException(status_code=409, detail="This run is already active.")
 
@@ -1744,7 +1793,7 @@ def resume_historical_run(run_id: str, request: RunRequest) -> dict[str, Any]:
     html_index_url = f"/runs/{run_id}/html/index.html"
     _check_endpoint(request.llm_url)
     with _shared_key_slots_lock:
-        shared_key_seconds = _apply_shared_key_limits(request, pipeline, run_dir)
+        shared_key_seconds = _apply_shared_key_limits(request, pipeline, run_dir, _client_key(http_request))
         config_data = _runner_config(request, pipeline)
         started_at = str(
             (existing_config.get("started_at") if isinstance(existing_config, dict) else None)
