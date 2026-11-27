@@ -251,7 +251,7 @@ class RunnerTest(unittest.TestCase):
         db = sqlite3.connect(run_dir / "knowledgeBase.db")
         eid = db.execute("SELECT id FROM entities WHERE status = 'unexplored' AND depth = 2 LIMIT 1").fetchone()[0]
         page = (run_dir / "html" / f"{eid}.html").read_text()
-        self.assertIn("Not explored: beyond the BFS depth limit (1)", page)
+        self.assertIn("Waiting to be explored: beyond the BFS depth limit (1)", page)
         self.assertIn("No facts elicited for this entity.", page)
         self.assertNotIn("for this entity yet", page)
 
@@ -259,8 +259,68 @@ class RunnerTest(unittest.TestCase):
         db = sqlite3.connect(run_dir / "knowledgeBase.db")
         eid = db.execute("SELECT id FROM entities WHERE status = 'unexplored' LIMIT 1").fetchone()[0]
         page = (run_dir / "html" / f"{eid}.html").read_text()
-        self.assertTrue("Not explored: the entity limit was reached" in page
-                        or "Not explored: the run ended before reaching it" in page, page[:2000])
+        self.assertTrue("Waiting to be explored: the entity limit was reached" in page
+                        or "Waiting to be explored: the run ended before reaching it" in page, page[:2000])
+
+    def _stopped_run(self, **config_updates):
+        """A finished run with one entity set back to unexplored, as if the run
+        had ended before reaching it, and runConfig.json updated."""
+        run_dir, _, _ = self.run_pipeline()
+        db = sqlite3.connect(run_dir / "knowledgeBase.db")
+        eid = db.execute("SELECT id FROM entities ORDER BY seq DESC LIMIT 1").fetchone()[0]
+        db.execute("UPDATE entities SET status = 'unexplored' WHERE id = ?", (eid,))
+        db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('end_reason', '')")
+        db.commit(); db.close()
+        config = {"topic": "French cinema", "seed_entity": "Mathieu Amalric", "llm_url": "http://fake/v1",
+                  "api_key": "x", "model": "fake", "pipeline": "gptkb2", **config_updates}
+        (run_dir / "runConfig.json").write_text(json.dumps(config))
+        return run_dir, eid
+
+    def _status_after_rewrite(self, run_dir, eid, log_lines=()):
+        from app.disambig import rewrite
+        (run_dir / "log.jsonl").write_text("".join(json.dumps({"message": m}) + "\n" for m in log_lines))
+        originals = (LLMClient.chat, EmbeddingClient._request)
+        EmbeddingClient._request = lambda self, texts, max_retries=6: fake_embeddings(texts)
+        try:
+            self.assertTrue(rewrite.rewrite(run_dir))
+        finally:
+            LLMClient.chat, EmbeddingClient._request = originals
+        page = (run_dir / "html" / f"{eid}.html").read_text()
+        return re.search(r"<span>Status</span><strong>([^<]*)</strong>", page).group(1)
+
+    def test_entity_pages_say_how_the_run_ended(self):
+        cases = [
+            ({"end_reason": "stopped_by_user"}, (), "Waiting to be explored: the run was stopped by hand"),
+            ({"end_reason": "shared_key_time", "shared_key_minutes": 10}, (),
+             "Waiting to be explored: the run used up its 10 minutes on the free shared ScaDS.AI key"),
+            ({"end_reason": "interrupted"}, (), "Waiting to be explored: the run was interrupted, e.g. by a server restart"),
+            ({"end_reason": "crashed"}, (), "Waiting to be explored: the run ended with an error"),
+            # older runs: inferred from their settings and log
+            ({"stopped_by_user": True}, ("Run abc starting.",
+                                         "This run uses the shared free ScaDS.AI key, so it stops after 10 minutes in total.",
+                                         "Time limit on the shared ScaDS.AI key reached: run ended."),
+             "Waiting to be explored: the run used up its 10 minutes on the free shared ScaDS.AI key"),
+            ({"error": "Run process exited with code -15."}, (), "Waiting to be explored: the run was interrupted, e.g. by a server restart"),
+            ({"max_cost": 30.0}, ("Run abc starting.", "Cost limit reached ($30.00 spent, limit $30.00)."),
+             "Waiting to be explored: the run reached its cost limit ($30.00)"),
+            ({"max_runtime_seconds": 3600}, ("Run abc resuming.", "Runtime limit reached."),
+             "Waiting to be explored: the run reached its time limit (1h 0m 0s)"),
+            ({}, (), "Waiting to be explored: the run ended before reaching it"),
+        ]
+        for config, log, expected in cases:
+            with self.subTest(config=config):
+                run_dir, eid = self._stopped_run(**config)
+                self.assertEqual(self._status_after_rewrite(run_dir, eid, log), expected)
+
+    def test_rewrite_gives_up_when_told(self):
+        run_dir, _ = self._stopped_run(end_reason="stopped_by_user")
+        from app.disambig.report import ReportWriter
+        from app.disambig import store as S
+        config = DisambigConfig(llm_url="http://fake/v1", api_key="x", model="fake", topic="t", seed_entity="s")
+        runner = DisambiguatedKBCRunner(config, run_dir, lambda e: None, threading.Event(), threading.Event())
+        runner.db = S.connect(runner.db_path)
+        self.assertFalse(ReportWriter(runner).write(full=True, final=True, keep_going=lambda: False))
+        runner.db.close()
 
     def test_bfs_depth_limit(self):
         run_dir, _, _ = self.run_pipeline(max_bfs_depth=1)

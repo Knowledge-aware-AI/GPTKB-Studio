@@ -6,11 +6,12 @@ page per entity, named by its id (E12.html) since labels are not unique."""
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import time
 from html import escape
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from app.runner import PROMPT_LANGUAGES, REPORT_LEGAL_FOOTER, _format_duration
 
@@ -124,7 +125,9 @@ class ReportWriter:
 
     # ---- entry point -------------------------------------------------------
 
-    def write(self, full: bool = False, final: bool = False) -> None:
+    def write(self, full: bool = False, final: bool = False, keep_going: "Callable[[], bool] | None" = None) -> bool:
+        """Writes the report; with `keep_going`, asks it every 100 entity pages
+        whether to go on, and returns False if it said no."""
         self.html_dir.mkdir(parents=True, exist_ok=True)
         for name in ("report.css", "report.js"):
             shutil.copyfile(_ASSETS / name, self.html_dir / name)
@@ -135,16 +138,22 @@ class ReportWriter:
         self._final = final
         limit = self.runner.config.max_entities
         self._entity_limit_reached = bool(limit) and self._scalar("SELECT COUNT(*) FROM entities") >= limit
+        self._ended_text = self._end_reason_text() if final else None
         if full:
             ids = [row[0] for row in self.db.execute("SELECT id FROM entities ORDER BY seq")]
         else:
             ids = sorted(self.runner.dirty_entities)
         self.runner.dirty_entities.clear()
-        for entity_id in ids:
+        for count, entity_id in enumerate(ids):
+            if keep_going is not None and count % 100 == 0 and not keep_going():
+                return False
             self._write_entity(entity_id)
+        if keep_going is not None and not keep_going():
+            return False
         self._write_index()
         if final:
             self._write_triples_export()
+        return True
 
     def _scalar(self, sql: str, params: tuple = ()) -> int:
         return int(self.db.execute(sql, params).fetchone()[0] or 0)
@@ -479,12 +488,84 @@ class ReportWriter:
         run ended first; while the run goes on it is simply waiting."""
         config = self.runner.config
         if config.max_bfs_depth is not None and depth is not None and depth > config.max_bfs_depth:
-            return f"Not explored: beyond the BFS depth limit ({config.max_bfs_depth})"
+            return f"Waiting to be explored: beyond the BFS depth limit ({config.max_bfs_depth})"
         if getattr(self.runner, "exploration_closed", False) or getattr(self, "_entity_limit_reached", False):
-            return "Not explored: the entity limit was reached"
+            return "Waiting to be explored: the entity limit was reached"
         if getattr(self, "_final", False):
-            return "Not explored: the run ended before reaching it"
+            return getattr(self, "_ended_text", None) or "Waiting to be explored: the run ended before reaching it"
         return "Waiting to be explored"
+
+    # ---- how the run ended -------------------------------------------------
+
+    def _log_tail(self, max_bytes: int = 300_000) -> list[str]:
+        """Messages of the last log lines (the log can be large)."""
+        path = self.runner.run_dir / "log.jsonl"
+        try:
+            with open(path, "rb") as f:
+                f.seek(0, 2)
+                f.seek(max(0, f.tell() - max_bytes))
+                lines = f.read().decode("utf-8", "replace").splitlines()[1:]
+        except OSError:
+            return []
+        messages = []
+        for line in lines:
+            try:
+                messages.append(str(json.loads(line).get("message", "")))
+            except ValueError:
+                continue
+        # only the last session
+        starts = [i for i, m in enumerate(messages) if re.match(r"Run \w+ (starting|resuming)\.", m)]
+        return messages[starts[-1]:] if starts else messages
+
+    def _end_reason(self) -> tuple[str | None, int | None]:
+        """(why the run's last session ended, minutes of the shared-key limit if
+        it had one). The server records endings it causes (stop, crash) in
+        runConfig.json, the run records its own (limits, completion) in its
+        database; older runs have neither, so their log and settings tell."""
+        try:
+            config = json.loads((self.runner.run_dir / "runConfig.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            config = {}
+        log = self._log_tail()
+        shared = next((int(m.group(1)) for line in log
+                       if (m := re.search(r"shared free ScaDS\.AI key, so it stops after (\d+) minutes", line))), None)
+        shared = config.get("shared_key_minutes") or shared
+        reason = config.get("end_reason") or self.runner.end_reason
+        if not reason:
+            row = self.db.execute("SELECT value FROM meta WHERE key = 'end_reason'").fetchone()
+            reason = row[0] if row and row[0] else None
+        if not reason:
+            error = str(config.get("error") or "")
+            if any("Time limit on the shared ScaDS.AI key reached" in line for line in log):
+                reason = "shared_key_time"
+            elif config.get("stopped_by_user"):
+                reason = "stopped_by_user"
+            elif "code -15" in error:
+                reason = "interrupted"
+            elif error:
+                reason = "crashed"
+            elif any(line.startswith("Cost limit reached") for line in log):
+                reason = "cost_limit"
+            elif any(line == "Runtime limit reached." for line in log):
+                reason = "runtime_limit"
+        return reason, shared
+
+    def _end_reason_text(self) -> str | None:
+        reason, shared = self._end_reason()
+        config = self.runner.config
+        if reason in ("shared_key_time", "runtime_limit") and shared:
+            return f"Waiting to be explored: the run used up its {shared} minutes on the free shared ScaDS.AI key"
+        if reason == "runtime_limit":
+            limit = f" ({_format_duration(config.max_runtime_seconds)})" if config.max_runtime_seconds else ""
+            return f"Waiting to be explored: the run reached its time limit{limit}"
+        if reason == "cost_limit":
+            limit = f" (${config.max_cost:,.2f})" if config.max_cost is not None else ""
+            return f"Waiting to be explored: the run reached its cost limit{limit}"
+        return {
+            "stopped_by_user": "Waiting to be explored: the run was stopped by hand",
+            "interrupted": "Waiting to be explored: the run was interrupted, e.g. by a server restart",
+            "crashed": "Waiting to be explored: the run ended with an error",
+        }.get(reason)
 
     _FAILURE_REASONS = {
         "context_window": "the prompt or answer exceeded the model's context window",

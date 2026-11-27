@@ -230,6 +230,8 @@ class HardStopTest(unittest.TestCase):
             self.assertFalse(ctrl.process.is_alive())
             self.assertEqual(ctrl.status, "stopped")
             self.assertGreaterEqual(server._shared_key_seconds_used(run_dir), 1)
+            config = json.loads((run_dir / "runConfig.json").read_text())
+            self.assertEqual((config["end_reason"], config["stopped_by_user"]), ("shared_key_time", True))
 
 
 class LockedFolderTest(SiteTestCase):

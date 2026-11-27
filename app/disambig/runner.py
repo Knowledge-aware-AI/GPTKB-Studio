@@ -468,6 +468,10 @@ class DisambiguatedKBCRunner:
         self.cost_before_session = 0.0
         self.exploration_closed = False
         self.limit_reason: str | None = None
+        # How this session ended, when the run ends it itself (also kept in
+        # the database's meta table): completed, cost_limit or runtime_limit.
+        # Endings the server causes (stop, crash) are recorded by the server.
+        self.end_reason: str | None = None
         self._last_status_emit = 0.0
         self._last_report = 0.0
 
@@ -570,6 +574,7 @@ class DisambiguatedKBCRunner:
             # update of a resumed run does not report $0.
             self.cost_before_session = float(S.get_meta(self.db, "cost_usd", "0") or 0)
             self._emit_status("running", force=True)
+            S.set_meta(self.db, "end_reason", "")  # this session has not ended
             self._load_or_seed()
             self._write_run_row("running")
             self.report.write(full=True)
@@ -581,6 +586,7 @@ class DisambiguatedKBCRunner:
             if self.stop_event.is_set():
                 final_status = "stopped"
             try:
+                S.set_meta(self.db, "end_reason", self.end_reason or ("stopped_by_user" if self.stop_event.is_set() else ""))
                 if self.llm.usage:
                     self.llm.usage.flush()
                 self._write_run_row(final_status)
@@ -633,6 +639,7 @@ class DisambiguatedKBCRunner:
                         self._log(f"{self.limit_reason} All pending triples are disambiguated.")
                     else:
                         self._log("Nothing left to explore or disambiguate: the knowledge base is complete.")
+                    self.end_reason = "completed"
                     return
 
     def _check_stop(self) -> bool:
@@ -641,10 +648,12 @@ class DisambiguatedKBCRunner:
             return True
         if self.config.max_runtime_seconds and time.monotonic() - self.started_at >= self.config.max_runtime_seconds:
             self._log("Runtime limit reached.")
+            self.end_reason = "runtime_limit"
             self.stop_event.set()
             return True
         if self.config.max_cost is not None and self.total_cost() >= self.config.max_cost:
             self._log(f"Cost limit reached (${self.total_cost():.2f} spent, limit ${self.config.max_cost:.2f}).")
+            self.end_reason = "cost_limit"
             self.stop_event.set()
             return True
         return False

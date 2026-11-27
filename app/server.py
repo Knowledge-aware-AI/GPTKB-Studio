@@ -8,6 +8,9 @@ import math
 import mimetypes
 import json
 import re
+import signal
+import subprocess
+import sys
 import logging
 import multiprocessing as mp
 import queue
@@ -1088,7 +1091,7 @@ def _launch_runner(ctrl: RunController, run_dir: Path, config_data: dict[str, An
                 _add_shared_key_seconds(run_dir, now - counted_until)
                 counted_until = now
             if ctrl.hard_stop_at is not None and time.monotonic() >= ctrl.hard_stop_at and ctrl.status != "stopped":
-                _stop_controller(ctrl, "Time limit on the shared ScaDS.AI key reached: run ended.")
+                _stop_controller(ctrl, "Time limit on the shared ScaDS.AI key reached: run ended.", "shared_key_time")
             try:
                 event = event_queue.get(timeout=0.2)
             except queue.Empty:
@@ -1110,6 +1113,8 @@ def _launch_runner(ctrl: RunController, run_dir: Path, config_data: dict[str, An
             updates = {
                 "ended_at": datetime.now().isoformat(timespec="seconds"),
                 "error": f"Run process exited with code {process.exitcode}.",
+                # SIGTERM (e.g. a server restart or shutdown) vs. anything else
+                "end_reason": "interrupted" if process.exitcode == -signal.SIGTERM else "crashed",
             }
             estimated_cost = _latest_live_cost(ctrl)
             if estimated_cost is None:
@@ -1126,6 +1131,7 @@ def _launch_runner(ctrl: RunController, run_dir: Path, config_data: dict[str, An
                 }
             )
             ctrl.emit({"type": "status", "status": "failed"})
+            _schedule_report_rewrite(run_dir)
 
     process.start()
     ctrl.listener_thread = threading.Thread(target=listen, daemon=True)
@@ -1407,7 +1413,59 @@ def _finalize_run_database(run_dir: Path) -> None:
         pass
 
 
-def _terminate_active_process(ctrl: RunController) -> bool:
+# A run that is stopped or dies does not write its final report, so its entity
+# pages would keep saying "Waiting to be explored". The server rewrites them
+# (app/disambig/rewrite.py, one run at a time, in the background); the rewrite
+# gives up by itself if the run is resumed meanwhile. Rewrites a restart cut
+# short are caught up at the next start (see _catch_up_report_rewrites).
+APP_ROOT = Path(__file__).resolve().parent.parent
+_rewrite_queue: "queue.Queue[Path]" = queue.Queue()
+_rewrite_worker: threading.Thread | None = None
+_rewrite_worker_lock = threading.Lock()
+KILLED_END_REASONS = ("stopped_by_user", "shared_key_time", "interrupted", "crashed")
+
+
+def _rewrite_reports_forever() -> None:
+    while True:
+        run_dir = _rewrite_queue.get()
+        try:
+            if _is_run_active(run_dir.name):
+                continue
+            result = subprocess.run([sys.executable, "-m", "app.disambig.rewrite", str(run_dir)], cwd=APP_ROOT,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=4 * 3600)
+            if result.returncode == 0:
+                _update_run_config(run_dir, report_final_at=datetime.now().isoformat(timespec="seconds"))
+        except Exception:
+            pass  # a failed rewrite leaves the pages as they were
+
+
+def _schedule_report_rewrite(run_dir: Path) -> None:
+    global _rewrite_worker
+    if _pipeline_of(_read_json(run_dir / "runConfig.json")) != CURRENT_PIPELINE:
+        return
+    with _rewrite_worker_lock:
+        if _rewrite_worker is None or not _rewrite_worker.is_alive():
+            _rewrite_worker = threading.Thread(target=_rewrite_reports_forever, name="report-rewrites", daemon=True)
+            _rewrite_worker.start()
+    _rewrite_queue.put(run_dir)
+
+
+@app.on_event("startup")
+def _catch_up_report_rewrites() -> None:
+    """Runs that were stopped or died but whose pages were not rewritten (e.g.
+    because the server restarted first) get their rewrite now."""
+    try:
+        run_dirs = sorted(d for d in RUNS_DIR.iterdir() if d.is_dir())
+    except OSError:
+        return
+    for run_dir in run_dirs:
+        config = _read_json(run_dir / "runConfig.json")
+        if (isinstance(config, dict) and config.get("end_reason") in KILLED_END_REASONS
+                and not config.get("report_final_at") and (run_dir / "knowledgeBase.db").exists()):
+            _schedule_report_rewrite(run_dir)
+
+
+def _terminate_active_process(ctrl: RunController, reason: str = "stopped_by_user") -> bool:
     process = ctrl.process
     if process is None or not process.is_alive():
         return False
@@ -1424,8 +1482,10 @@ def _terminate_active_process(ctrl: RunController) -> bool:
         process.join(timeout=2)
 
     if run_dir is not None:
-        _update_run_config(run_dir, ended_at=datetime.now().isoformat(timespec="seconds"), stopped_by_user=True)
+        _update_run_config(run_dir, ended_at=datetime.now().isoformat(timespec="seconds"), stopped_by_user=True,
+                           end_reason=reason)
         _finalize_run_database(run_dir)
+        _schedule_report_rewrite(run_dir)
     return True
 
 
@@ -1750,7 +1810,10 @@ def start_run(request: RunRequest, http_request: Request) -> dict[str, Any]:
         started_at = datetime.now().isoformat(timespec="seconds")
         folder_id = _resolve_folder_id(request.folder_id, request.new_folder_name)
         with _run_config_lock:
-            _write_run_config(run_dir, _safe_run_config(request, started_at=started_at, folder_id=folder_id, pipeline=pipeline))
+            _write_run_config(run_dir, {
+                **_safe_run_config(request, started_at=started_at, folder_id=folder_id, pipeline=pipeline),
+                **({"shared_key_minutes": _shared_key_minutes} if shared_key_seconds else {}),
+            })
         ctrl = _prepare_controller(run_id, run_dir)
         ctrl.shared_key = _uses_shared_key(request, pipeline)
         _set_hard_stop(ctrl, shared_key_seconds)
@@ -1811,6 +1874,8 @@ def resume_historical_run(run_id: str, request: RunRequest, http_request: Reques
             folder_id=existing_folder_id,
             pipeline=pipeline,
         )
+        if shared_key_seconds:
+            safe_config["shared_key_minutes"] = _shared_key_minutes
         with _run_config_lock:
             _write_run_config(run_dir, safe_config)
 
@@ -1868,11 +1933,11 @@ def stop_run(run_id: str) -> dict[str, str]:
     return {"status": "stopped"}
 
 
-def _stop_controller(ctrl: RunController, message: str = "Run process killed.") -> None:
+def _stop_controller(ctrl: RunController, message: str = "Run process killed.", reason: str = "stopped_by_user") -> None:
     ctrl.stop_event.set()
     ctrl.pause_event.clear()
     ctrl.status = "stopped"
-    killed = _terminate_active_process(ctrl)
+    killed = _terminate_active_process(ctrl, reason)
     ctrl.emit({"type": "status", "status": "stopped"})
     ctrl.emit({
         "type": "log",
@@ -1886,7 +1951,8 @@ def _stop_controller(ctrl: RunController, message: str = "Run process killed.") 
 # saved runConfig.json has no API keys ("***" at most), and the fields after
 # the form's own are bookkeeping, so they are left out.
 _RUN_SETTINGS_EXCLUDED = {"api_key", "folder_id", "started_at", "resumed_at", "ended_at", "error",
-                          "estimated_cost_usd", "stopped_by_user", "embedding_model"}
+                          "estimated_cost_usd", "stopped_by_user", "embedding_model", "end_reason",
+                          "shared_key_minutes", "report_final_at"}
 
 
 @app.get("/api/runs/{run_id}/settings")
