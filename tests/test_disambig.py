@@ -246,6 +246,22 @@ class RunnerTest(unittest.TestCase):
             db.execute("SELECT COUNT(*) FROM triples WHERE object_status != 'finished'").fetchone()[0], 0
         )
 
+    def test_entity_pages_say_why_there_are_no_facts(self):
+        run_dir, _, _ = self.run_pipeline(max_bfs_depth=1)
+        db = sqlite3.connect(run_dir / "knowledgeBase.db")
+        eid = db.execute("SELECT id FROM entities WHERE status = 'unexplored' AND depth = 2 LIMIT 1").fetchone()[0]
+        page = (run_dir / "html" / f"{eid}.html").read_text()
+        self.assertIn("Not explored: beyond the BFS depth limit (1)", page)
+        self.assertIn("No facts elicited for this entity.", page)
+        self.assertNotIn("for this entity yet", page)
+
+        run_dir, _, _ = self.run_pipeline(max_entities=3)
+        db = sqlite3.connect(run_dir / "knowledgeBase.db")
+        eid = db.execute("SELECT id FROM entities WHERE status = 'unexplored' LIMIT 1").fetchone()[0]
+        page = (run_dir / "html" / f"{eid}.html").read_text()
+        self.assertTrue("Not explored: the entity limit was reached" in page
+                        or "Not explored: the run ended before reaching it" in page, page[:2000])
+
     def test_bfs_depth_limit(self):
         run_dir, _, _ = self.run_pipeline(max_bfs_depth=1)
         db = sqlite3.connect(run_dir / "knowledgeBase.db")

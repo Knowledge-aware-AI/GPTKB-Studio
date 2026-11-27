@@ -132,6 +132,9 @@ class ReportWriter:
         if not (self.html_dir / "vis-network.min.js").exists():
             shutil.copyfile(_VIS, self.html_dir / "vis-network.min.js")
 
+        self._final = final
+        limit = self.runner.config.max_entities
+        self._entity_limit_reached = bool(limit) and self._scalar("SELECT COUNT(*) FROM entities") >= limit
         if full:
             ids = [row[0] for row in self.db.execute("SELECT id FROM entities ORDER BY seq")]
         else:
@@ -470,6 +473,36 @@ class ReportWriter:
             return escape(label)
         return f'<a href="{escape(entity_id)}.html">{escape(label)}</a><span class="idref">{escape(entity_id)}</span>'
 
+    def _unexplored_reason(self, depth: int | None) -> str:
+        """Why an entity has not been asked about (yet): beyond the depth
+        limit, after the entity limit closed the exploration, or because the
+        run ended first; while the run goes on it is simply waiting."""
+        config = self.runner.config
+        if config.max_bfs_depth is not None and depth is not None and depth > config.max_bfs_depth:
+            return f"Not explored: beyond the BFS depth limit ({config.max_bfs_depth})"
+        if getattr(self.runner, "exploration_closed", False) or getattr(self, "_entity_limit_reached", False):
+            return "Not explored: the entity limit was reached"
+        if getattr(self, "_final", False):
+            return "Not explored: the run ended before reaching it"
+        return "Waiting to be explored"
+
+    _FAILURE_REASONS = {
+        "context_window": "the prompt or answer exceeded the model's context window",
+        "llm_request": "the requests to the model kept failing",
+        "json_parse": "the model's answers could not be read",
+    }
+
+    def _failure_reason(self, label: str) -> str:
+        row = self.db.execute(
+            "SELECT stage FROM failures WHERE subject = ? AND stage IN ('context_window', 'llm_request', 'json_parse') "
+            "ORDER BY id DESC LIMIT 1", (label,),
+        ).fetchone()
+        if row and row[0] == "context_window":
+            return f"Elicitation failed: {self._FAILURE_REASONS['context_window']}"
+        attempts = self.runner.config.max_attempts
+        reason = self._FAILURE_REASONS.get(row[0]) if row else None
+        return f"Elicitation failed after {attempts} attempts" + (f": {reason}" if reason else "")
+
     def _write_entity(self, entity_id: str) -> None:
         row = self.db.execute(
             "SELECT id, label, description, status, depth, first_appeared, num_triples FROM entities WHERE id = ?",
@@ -569,8 +602,8 @@ class ReportWriter:
 
         status_text = {
             "explored": f"Explored ({num_triples or 0} triples elicited)" if num_triples is not None else "Explored",
-            "unexplored": "Not explored yet",
-            "failed": "Elicitation failed",
+            "unexplored": self._unexplored_reason(depth),
+            "failed": self._failure_reason(label),
         }.get(status, status)
         facts = [
             ("Status", escape(status_text)),
@@ -606,7 +639,7 @@ class ReportWriter:
 </div></header>"""
         body = f"""<section class="band"><div class="config-grid">{facts_html}</div><p class="small">{first}</p></section>
 <section class="band"><h2>Outgoing</h2><div class="table-scroll"><table><thead><tr><th>Relation</th><th>Object</th></tr></thead><tbody>
-{''.join(out_rows) or '<tr><td colspan="2">No facts elicited for this entity yet.</td></tr>'}</tbody></table></div></section>
+{''.join(out_rows) or '<tr><td colspan="2">No facts elicited for this entity.</td></tr>'}</tbody></table></div></section>
 <section class="band"><h2>Incoming</h2><div class="table-scroll"><table><thead><tr><th>Subject</th><th>Relation</th><th>Mentioned as</th></tr></thead><tbody>
 {''.join(in_rows) or '<tr><td colspan="3">No incoming triples yet.</td></tr>'}</tbody></table></div></section>
 {decisions_html}
