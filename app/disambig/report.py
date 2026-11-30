@@ -38,7 +38,21 @@ _NODE_PALETTE = [
 _NODE_LABEL = "#1f2a30"
 MAX_GRAPH_NODES = 400
 MAX_GRAPH_EDGES = 1500  # more edges make the browser's graph layout slow on large runs
-MAX_INDEX_ENTITIES = 3000
+MAX_INDEX_ENTITIES = 3000  # per entity index
+
+# The entity indexes of the report: (title, explanation, condition on the
+# entities table). Failed entities (every request or answer failed) are listed
+# with the unexplored ones, marked, since the model gave no answer for them.
+ENTITY_INDEXES = (
+    ("Core entities", "Entities the model was asked about and returned facts for.",
+     "status = 'explored' AND num_triples > 0"),
+    ("Peripheral entities", "Entities the model was asked about but returned no facts for: either it did not know "
+     "them, or it judged them outside the topic. They stay in the knowledge base as leaves of the graph.",
+     "status = 'explored' AND COALESCE(num_triples, 0) = 0"),
+    ("Unexplored entities", "Entities found as objects of triples but not asked about (yet), e.g. because the run "
+     "stopped or reached a limit. Entities whose elicitation failed are marked.",
+     "status IN ('unexplored', 'failed')"),
+)
 MAX_INDEX_TRIPLES = 5000
 DISAMBIGUATION_EXAMPLES = 3  # rows in the homonymy and synonymy example tables
 
@@ -379,17 +393,7 @@ class ReportWriter:
             if truncated else '<p class="graph-note">Double-click an entity to open its page.</p>'
         )
 
-        entities = self.db.execute(
-            "SELECT id, label, description FROM entities ORDER BY seq LIMIT ?", (MAX_INDEX_ENTITIES,)
-        ).fetchall()
-        entity_list = "".join(
-            f'<li><a href="{escape(eid)}.html" title="{escape(desc)}">{escape(label)}</a><span class="idref">{escape(eid)}</span></li>'
-            for eid, label, desc in entities
-        )
-        entity_note = (
-            f'<p class="graph-note">Showing the first {MAX_INDEX_ENTITIES:,} of {stats["entities"]:,} entities. '
-            "The complete set is in the downloadable database.</p>" if stats["entities"] > MAX_INDEX_ENTITIES else ""
-        )
+        entity_indexes = "".join(self._entity_index(*spec) for spec in ENTITY_INDEXES)
         triples = self.db.execute(
             "SELECT t.subject_label, t.subject_id, COALESCE(p.label, t.predicate_label), t.predicate_id, "
             "t.object_label, t.object_id, t.object_type FROM triples t LEFT JOIN predicates p ON p.id = t.predicate_id "
@@ -418,9 +422,7 @@ class ReportWriter:
 <section class="band"><h2>Disambiguation</h2>
 <p>Entities, relations and classes have unique ids. Mentions with different labels are merged into one entity (synonymy), and one label can denote several distinct entities (homonymy).</p>
 <div class="stat-grid">{disamb_html}</div>{homonym_html}{alias_html}</section>
-<section class="band"><details class="reveal"><summary>Entity Index <span class="count-badge" id="entityCount">{stats['entities']}</span></summary>
-<div class="reveal-body">{entity_note}<input type="text" id="entitySearch" class="search-box" placeholder="Filter entities by name or id&hellip;" autocomplete="off">
-<ul class="entity-grid" id="entityList">{entity_list}</ul></div></details></section>
+{entity_indexes}
 <section class="band"><details class="reveal" id="triplesDetails"><summary>All Triples <span class="count-badge">{stats['triples']}</span></summary>
 <div class="reveal-body">{triple_note}<div class="table-scroll"><table><thead><tr><th>Subject</th><th>Relation</th><th>Object</th></tr></thead>
 <tbody id="tripleTableBody"></tbody></table></div></div></details></section>
@@ -481,6 +483,27 @@ class ReportWriter:
         if not entity_id:
             return escape(label)
         return f'<a href="{escape(entity_id)}.html">{escape(label)}</a><span class="idref">{escape(entity_id)}</span>'
+
+    def _entity_index(self, title: str, explanation: str, condition: str) -> str:
+        total = self._scalar(f"SELECT COUNT(*) FROM entities WHERE {condition}")
+        rows = self.db.execute(
+            f"SELECT id, label, description, status FROM entities WHERE {condition} ORDER BY seq LIMIT ?",
+            (MAX_INDEX_ENTITIES,),
+        ).fetchall()
+        items = "".join(
+            f'<li><a href="{escape(eid)}.html" title="{escape(desc or "")}">{escape(label)}</a>'
+            f'<span class="idref">{escape(eid)}</span>'
+            + (' <span class="tag">failed</span>' if status == "failed" else "") + "</li>"
+            for eid, label, desc, status in rows
+        )
+        note = (f'<p class="graph-note">Showing the first {MAX_INDEX_ENTITIES:,} of {total:,}. '
+                "The complete set is in the downloadable database.</p>" if total > MAX_INDEX_ENTITIES else "")
+        search = ('<input type="text" class="search-box" placeholder="Filter by name or id&hellip;" autocomplete="off">'
+                  if total else "")
+        return (f'<section class="band entity-index"><details class="reveal"><summary>{escape(title)} '
+                f'<span class="count-badge">{total}</span></summary><div class="reveal-body">'
+                f'<p class="small">{escape(explanation)}</p>{note}{search}'
+                f'<ul class="entity-grid">{items}</ul></div></details></section>')
 
     def _unexplored_reason(self, depth: int | None) -> str:
         """Why an entity has not been asked about (yet): beyond the depth

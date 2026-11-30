@@ -106,11 +106,12 @@
             };
         }
 
-        // Entity index filter.
-        var input = document.getElementById('entitySearch');
-        if (input) {
-            var items = Array.prototype.slice.call(document.querySelectorAll('#entityList li'));
-            var countEl = document.getElementById('entityCount');
+        // Entity index filters (core, peripheral and unexplored entities).
+        document.querySelectorAll('.entity-index').forEach(function (section) {
+            var input = section.querySelector('.search-box');
+            if (!input) return;
+            var items = Array.prototype.slice.call(section.querySelectorAll('.entity-grid li'));
+            var countEl = section.querySelector('.count-badge');
             var trueTotal = countEl ? countEl.textContent : String(items.length);
             input.addEventListener('input', function () {
                 var query = input.value.trim().toLowerCase();
@@ -122,7 +123,7 @@
                 });
                 if (countEl) countEl.textContent = query ? (shown + ' / ' + items.length) : trueTotal;
             });
-        }
+        });
 
         // Triples table, rendered on first expand.
         var details = document.getElementById('triplesDetails');

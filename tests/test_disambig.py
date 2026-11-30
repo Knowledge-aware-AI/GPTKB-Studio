@@ -322,6 +322,22 @@ class RunnerTest(unittest.TestCase):
         self.assertFalse(ReportWriter(runner).write(full=True, final=True, keep_going=lambda: False))
         runner.db.close()
 
+    def test_three_entity_indexes(self):
+        run_dir, _, _ = self.run_pipeline(max_bfs_depth=1)
+        db = sqlite3.connect(run_dir / "knowledgeBase.db")
+        q = lambda c: db.execute(f"SELECT COUNT(*) FROM entities WHERE {c}").fetchone()[0]
+        expected = {
+            "Core entities": q("status = 'explored' AND num_triples > 0"),
+            "Peripheral entities": q("status = 'explored' AND COALESCE(num_triples, 0) = 0"),
+            "Unexplored entities": q("status IN ('unexplored', 'failed')"),
+        }
+        self.assertEqual(sum(expected.values()), q("1"))
+        self.assertGreater(expected["Unexplored entities"], 0)
+        index = (run_dir / "html" / "index.html").read_text()
+        for title, count in expected.items():
+            self.assertIn(f'{title} <span class="count-badge">{count}</span>', index)
+        self.assertNotIn("Entity Index", index)
+
     def test_bfs_depth_limit(self):
         run_dir, _, _ = self.run_pipeline(max_bfs_depth=1)
         db = sqlite3.connect(run_dir / "knowledgeBase.db")
