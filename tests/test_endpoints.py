@@ -30,6 +30,23 @@ class CheckUrlTest(unittest.TestCase):
     def test_public_address_is_allowed(self):
         endpoints.check_url("https://1.1.1.1/v1")
 
+    def test_blocked_networks(self):
+        import ipaddress
+        with mock.patch.object(endpoints, "BLOCKED_NETWORKS", (ipaddress.ip_network("1.1.1.0/24"),)), \
+                mock.patch.object(endpoints, "ALLOWED_HOSTS", frozenset({"one.one.one.one"})), \
+                mock.patch.dict(endpoints._resolved, clear=True):
+            with self.assertRaises(endpoints.EndpointNotAllowed) as refused:
+                endpoints.check_url("https://1.1.1.1/v1")
+            self.assertIn("network this site may not send requests to", str(refused.exception))
+            endpoints.check_url("https://8.8.8.8/v1")  # outside the blocked range
+        with mock.patch.object(endpoints, "BLOCKED_NETWORKS", (ipaddress.ip_network("1.1.1.0/24"),)), \
+                mock.patch.object(endpoints, "ALLOWED_HOSTS", frozenset({"one.one.one.one"})), \
+                mock.patch.dict(endpoints._resolved, clear=True), \
+                mock.patch.object(endpoints.socket, "getaddrinfo", lambda host, port, proto: [(None, None, None, None, ("1.1.1.1", port))]):
+            endpoints.check_url("https://one.one.one.one/v1")  # an allowed host in the blocked range
+            with self.assertRaises(endpoints.EndpointNotAllowed):
+                endpoints.check_url("https://other.example/v1")
+
     def test_can_be_turned_off(self):
         with mock.patch.object(endpoints, "ALLOW_PRIVATE", True):
             endpoints.check_url("http://127.0.0.1:8000/v1")

@@ -11,6 +11,12 @@ later resolve to, an internal address.
 
 Setting MINIGPTKB_ALLOW_PRIVATE_ENDPOINTS=1 turns the check off, for a local
 installation that uses a model served on the same machine or network.
+
+An institution's own services often have public addresses but are only meant
+to be reached from inside its network. MINIGPTKB_BLOCKED_ENDPOINT_NETWORKS
+(comma-separated, e.g. "141.76.0.0/16,141.30.0.0/16") refuses endpoints in
+such ranges as well, and MINIGPTKB_ALLOWED_ENDPOINT_HOSTS (comma-separated host
+names, e.g. "llm.scads.ai") exempts the services the instance is meant to use.
 """
 
 from __future__ import annotations
@@ -26,6 +32,15 @@ import httpx
 from openai import DefaultHttpxClient
 
 ALLOW_PRIVATE = os.environ.get("MINIGPTKB_ALLOW_PRIVATE_ENDPOINTS", "").strip().lower() in ("1", "true", "yes")
+
+
+def _networks(value: str) -> tuple:
+    return tuple(ipaddress.ip_network(part.strip(), strict=False) for part in value.split(",") if part.strip())
+
+
+BLOCKED_NETWORKS = _networks(os.environ.get("MINIGPTKB_BLOCKED_ENDPOINT_NETWORKS", ""))
+ALLOWED_HOSTS = frozenset(h.strip().lower() for h in os.environ.get("MINIGPTKB_ALLOWED_ENDPOINT_HOSTS", "").split(",")
+                          if h.strip())
 
 # Resolutions are kept briefly so a run does not look up its endpoint for
 # every request.
@@ -51,6 +66,9 @@ def _problem(host: str, port: int) -> str | None:
         if not address.is_global:
             return (f"The endpoint host {host!r} resolves to a non-public address ({address}); "
                     "only publicly reachable endpoints are allowed.")
+        if host.lower() not in ALLOWED_HOSTS and any(address in network for network in BLOCKED_NETWORKS):
+            return (f"The endpoint host {host!r} is in a network this site may not send requests to; "
+                    "please use a different endpoint.")
     return None
 
 

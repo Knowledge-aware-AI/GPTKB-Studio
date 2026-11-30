@@ -255,6 +255,29 @@ def _resolve_api_key(llm_url: str, api_key: str) -> str:
     return api_key
 
 
+_audit_log = logging.getLogger("uvicorn.error")
+
+
+def _endpoint_host(url: str | None) -> str:
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit((url or "").strip())
+        return f"{parts.hostname}:{parts.port}" if parts.port else str(parts.hostname)
+    except ValueError:
+        return "invalid"
+
+
+def _audit(action: str, http_request: Request | None, *urls: str | None, **details: Any) -> None:
+    """One line in the server log per request that makes the server contact a
+    model endpoint: who asked (address), what for, and which host(s), so that
+    where the server sent requests can be checked afterwards. Kept as long as
+    the server log (14 days on the hosted instances)."""
+    client = _client_key(http_request) if http_request is not None else "-"
+    hosts = ",".join(dict.fromkeys(_endpoint_host(u) for u in urls if u)) or "-"
+    extra = "".join(f" {k}={v}" for k, v in details.items())
+    _audit_log.info(f"audit: {action} from {client} to {hosts}{extra}")
+
+
 def _check_endpoint(url: str) -> None:
     """Refuses endpoints on private, loopback or link-local addresses (see
     app/endpoints.py), so user-entered URLs cannot reach the server's own
@@ -537,7 +560,8 @@ def prompt_preview(request: PromptPreviewRequest) -> dict[str, Any]:
 
 
 @app.post("/api/models", dependencies=[Depends(rate_limited(_models_limiter))])
-def list_models(request: ModelsRequest) -> dict[str, Any]:
+def list_models(request: ModelsRequest, http_request: Request) -> dict[str, Any]:
+    _audit("model list", http_request, request.llm_url)
     if request.llm_url.strip().rstrip("/").lower() == "https://openrouter.ai/api/v1":
         return _list_openrouter_models(request)
     _check_endpoint(request.llm_url)
@@ -610,13 +634,14 @@ _NO_REASONING_CAPABILITY = {"toggle": None, "effort": None}
 
 
 @app.post("/api/reasoning-capability", dependencies=[Depends(rate_limited(_reasoning_limiter))])
-def reasoning_capability(request: ReasoningCapabilityRequest) -> dict[str, Any]:
+def reasoning_capability(request: ReasoningCapabilityRequest, http_request: Request) -> dict[str, Any]:
     """Whether this model+endpoint has a tunable reasoning effort and/or an
     on/off switch, so the dashboard can show the matching control(s) --
     never a hard error, since a slider/switch failing to appear is a much
     lower-stakes failure than the model list itself failing to load; any
     problem just resolves to "no controls" instead of raising.
     """
+    _audit("reasoning check", http_request, request.llm_url)
     if request.llm_url.strip().rstrip("/").lower() == "https://openrouter.ai/api/v1":
         return _openrouter_reasoning_capability(request)
     try:
@@ -1797,6 +1822,7 @@ def bulk_move_runs(request: BulkMoveRequest) -> dict[str, Any]:
 def start_run(request: RunRequest, http_request: Request) -> dict[str, Any]:
     _check_form_options(request)
     run_id = uuid.uuid4().hex[:10]
+    _audit("run start", http_request, request.llm_url, request.ner_llm_url, request.ned_llm_url, run=run_id)
     run_dir = RUNS_DIR / run_id
     html_index_url = f"/runs/{run_id}/html/index.html"
     pipeline = request.pipeline
@@ -1835,6 +1861,7 @@ def start_run(request: RunRequest, http_request: Request) -> dict[str, Any]:
 @app.post("/api/runs/{run_id}/resume", dependencies=[Depends(rate_limited(_run_control_limiter))])
 def resume_historical_run(run_id: str, request: RunRequest, http_request: Request) -> dict[str, Any]:
     _check_form_options(request, resume=True)
+    _audit("run resume", http_request, request.llm_url, request.ner_llm_url, request.ned_llm_url, run=run_id)
     if _is_run_active(run_id):
         raise HTTPException(status_code=409, detail="This run is already active.")
 
