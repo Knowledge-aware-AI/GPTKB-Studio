@@ -22,7 +22,7 @@ from pathlib import Path
 
 from app.disambig import store as S
 from app.disambig.report import ReportWriter
-from app.disambig.runner import DisambigConfig, DisambiguatedKBCRunner
+from app.disambig.runner import DisambigConfig, DisambiguatedKBCRunner, LLMClient
 
 
 def _session(run_dir: Path) -> tuple:
@@ -34,14 +34,28 @@ def _session(run_dir: Path) -> tuple:
 
 
 def rewrite(run_dir: Path) -> bool:
-    """True if the report was rewritten completely."""
+    """True if the report was rewritten completely (or there is nothing to rewrite)."""
+    if not (run_dir / "knowledgeBase.db").exists():
+        return True  # the run never got going: no knowledge base, no report pages
     data = json.loads((run_dir / "runConfig.json").read_text(encoding="utf-8"))
     fields = {f.name for f in dataclasses.fields(DisambigConfig)}
     config = DisambigConfig(**{k: v for k, v in data.items() if k in fields})
-    runner = DisambiguatedKBCRunner(config=config, run_dir=run_dir, emit=lambda event: None,
-                                    pause_event=threading.Event(), stop_event=threading.Event())
+    # A rewrite contacts no model endpoint (whatever URL the run was given): the
+    # run's reasoning settings and its cost so far come from its database.
+    probe = LLMClient._capability
+    LLMClient._capability = lambda self, role: None
+    try:
+        runner = DisambiguatedKBCRunner(config=config, run_dir=run_dir, emit=lambda event: None,
+                                        pause_event=threading.Event(), stop_event=threading.Event())
+    finally:
+        LLMClient._capability = probe
     runner.db = S.connect(runner.db_path)
     try:
+        runner.cost_before_session = float(S.get_meta(runner.db, "cost_usd", "0") or 0)
+        row = runner.db.execute("SELECT reasoning_effort, reasoning_enabled FROM run").fetchone()
+        if row:
+            used = (row[0], None if row[1] is None else bool(row[1]))
+            runner.llm.resolved_reasoning = lambda role, used=used: used if role == "elicitation" else (None, None)
         # "Runtime (this session)": the run's last session, from its saved times.
         begin = data.get("resumed_at") or data.get("started_at")
         if begin and data.get("ended_at"):

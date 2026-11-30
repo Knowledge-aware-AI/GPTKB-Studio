@@ -312,6 +312,24 @@ class RunnerTest(unittest.TestCase):
                 run_dir, eid = self._stopped_run(**config)
                 self.assertEqual(self._status_after_rewrite(run_dir, eid, log), expected)
 
+    def test_rewrite_is_offline_and_keeps_the_cost(self):
+        from app.disambig import rewrite
+        from app.disambig import runner as runner_module
+        run_dir, eid = self._stopped_run(end_reason="stopped_by_user", llm_url="https://openrouter.ai/api/v1")
+        db = sqlite3.connect(run_dir / "knowledgeBase.db")
+        db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('cost_usd', '12.5')")
+        db.commit(); db.close()
+        def no_network(*args, **kwargs):
+            raise AssertionError("a rewrite must not contact a model endpoint")
+        with mock.patch.object(runner_module, "get_reasoning_capability", no_network):
+            self.assertTrue(rewrite.rewrite(run_dir))
+        self.assertIn("Cost</span><strong>$12.50", (run_dir / "html" / "index.html").read_text())
+        (run_dir / "knowledgeBase.db").unlink()
+        self.assertTrue(rewrite.rewrite(run_dir))  # nothing to rewrite without a knowledge base
+        run_dir, _ = self._stopped_run(end_reason="crashed")  # an endpoint that would be probed
+        with mock.patch.object(runner_module, "get_reasoning_capability", no_network):
+            self.assertTrue(rewrite.rewrite(run_dir))
+
     def test_rewrite_gives_up_when_told(self):
         run_dir, _ = self._stopped_run(end_reason="stopped_by_user")
         from app.disambig.report import ReportWriter
