@@ -32,20 +32,29 @@ class CheckUrlTest(unittest.TestCase):
 
     def test_blocked_networks(self):
         import ipaddress
+        resolve_all_to_one = lambda host, port, proto: [(None, None, None, None, ("1.1.1.1", port))]
         with mock.patch.object(endpoints, "BLOCKED_NETWORKS", (ipaddress.ip_network("1.1.1.0/24"),)), \
-                mock.patch.object(endpoints, "ALLOWED_HOSTS", frozenset({"one.one.one.one"})), \
-                mock.patch.dict(endpoints._resolved, clear=True):
-            with self.assertRaises(endpoints.EndpointNotAllowed) as refused:
-                endpoints.check_url("https://1.1.1.1/v1")
-            self.assertIn("network this site may not send requests to", str(refused.exception))
-            endpoints.check_url("https://8.8.8.8/v1")  # outside the blocked range
-        with mock.patch.object(endpoints, "BLOCKED_NETWORKS", (ipaddress.ip_network("1.1.1.0/24"),)), \
-                mock.patch.object(endpoints, "ALLOWED_HOSTS", frozenset({"one.one.one.one"})), \
+                mock.patch.object(endpoints, "ALLOWED_URLS", endpoints._allowed_urls("https://llm.example.org/v1")), \
                 mock.patch.dict(endpoints._resolved, clear=True), \
-                mock.patch.object(endpoints.socket, "getaddrinfo", lambda host, port, proto: [(None, None, None, None, ("1.1.1.1", port))]):
-            endpoints.check_url("https://one.one.one.one/v1")  # an allowed host in the blocked range
-            with self.assertRaises(endpoints.EndpointNotAllowed):
-                endpoints.check_url("https://other.example/v1")
+                mock.patch.object(endpoints.socket, "getaddrinfo", resolve_all_to_one):
+            # the allowed API: its base URL and paths under it
+            for url in ("https://llm.example.org/v1", "https://llm.example.org/v1/", "https://LLM.example.org/v1",
+                        "https://llm.example.org/v1/models", "https://llm.example.org/v1/chat/completions"):
+                with self.subTest(url=url):
+                    endpoints.check_url(url)
+            # anything else on that host or in that network (cases from a real attack)
+            for url in ("https://llm.example.org/key/generate", "https://llm.example.org/user/new",
+                        "https://llm.example.org/v1@webhook.site/x/uinfo", "https://llm.example.org/v1/../key/list",
+                        "https://llm.example.org/v1/%2e%2e/key/list", "https://llm.example.org/v1%2fkey",
+                        "https://llm.example.org:8443/v1", "http://llm.example.org/v1", "https://llm.example.org/",
+                        "https://user:pw@llm.example.org/v1", "https://langfuse.llm.example.org/api/public/projects",
+                        "https://1.1.1.1/v1"):
+                with self.subTest(url=url), self.assertRaises(endpoints.EndpointNotAllowed) as refused:
+                    endpoints.check_url(url)
+                self.assertIn("may not send requests to", str(refused.exception))
+        with mock.patch.object(endpoints, "BLOCKED_NETWORKS", (ipaddress.ip_network("1.1.1.0/24"),)), \
+                mock.patch.dict(endpoints._resolved, clear=True):
+            endpoints.check_url("https://8.8.8.8/key/generate")  # outside the blocked ranges any path is fine
 
     def test_can_be_turned_off(self):
         with mock.patch.object(endpoints, "ALLOW_PRIVATE", True):

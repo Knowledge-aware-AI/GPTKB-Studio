@@ -98,7 +98,7 @@ Environment variables:
 | `MINIGPTKB_FORM_OPTIONS_ONLY` | Set to `1` on a public instance to refuse run settings the form does not offer (pacing off, the classic pipeline, other numbers of facts per entity). |
 | `MINIGPTKB_SITE_LABEL` | A label shown in red under the app name, e.g. `Sandbox` on an internal test instance (default: none). |
 | `MINIGPTKB_BLOCKED_ENDPOINT_NETWORKS` | Comma-separated address ranges that may not be used as model endpoints either, e.g. an institution's own networks whose services have public addresses but are meant for internal use only (default: none). |
-| `MINIGPTKB_ALLOWED_ENDPOINT_HOSTS` | Comma-separated host names exempt from `MINIGPTKB_BLOCKED_ENDPOINT_NETWORKS`, e.g. the inference service the instance is meant to use (default: none). |
+| `MINIGPTKB_ALLOWED_ENDPOINT_URLS` | Comma-separated base URLs exempt from `MINIGPTKB_BLOCKED_ENDPOINT_NETWORKS`, e.g. the inference API the instance is meant to use (`https://llm.example.org/v1`): exactly that base URL and paths under it, nothing else on that host (default: none). |
 | `MINIGPTKB_ALLOW_PRIVATE_ENDPOINTS` | Set to `1` to allow model endpoints on private, loopback or link-local addresses (e.g. a model served with vLLM or Ollama on the same machine). By default such endpoints are refused, so that users of a hosted instance cannot make the server call its own network. |
 
 API keys that users enter in the form are passed to the run in memory only:

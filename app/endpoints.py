@@ -15,8 +15,10 @@ installation that uses a model served on the same machine or network.
 An institution's own services often have public addresses but are only meant
 to be reached from inside its network. MINIGPTKB_BLOCKED_ENDPOINT_NETWORKS
 (comma-separated, e.g. "141.76.0.0/16,141.30.0.0/16") refuses endpoints in
-such ranges as well, and MINIGPTKB_ALLOWED_ENDPOINT_HOSTS (comma-separated host
-names, e.g. "llm.scads.ai") exempts the services the instance is meant to use.
+such ranges as well. MINIGPTKB_ALLOWED_ENDPOINT_URLS (comma-separated base
+URLs, e.g. "https://llm.scads.ai/v1") exempts the API the instance is meant to
+use there: exactly that base URL and paths under it, nothing else on that host
+(no other paths, no "..", no encoded slashes or dots, no "@" or other port).
 """
 
 from __future__ import annotations
@@ -39,8 +41,39 @@ def _networks(value: str) -> tuple:
 
 
 BLOCKED_NETWORKS = _networks(os.environ.get("MINIGPTKB_BLOCKED_ENDPOINT_NETWORKS", ""))
-ALLOWED_HOSTS = frozenset(h.strip().lower() for h in os.environ.get("MINIGPTKB_ALLOWED_ENDPOINT_HOSTS", "").split(",")
-                          if h.strip())
+
+
+def _allowed_urls(value: str) -> tuple[tuple[str, str, int, str], ...]:
+    """(scheme, host, port, base path) of each allowed base URL."""
+    allowed = []
+    for part in value.split(","):
+        parts = urlsplit(part.strip())
+        if parts.scheme in ("http", "https") and parts.hostname:
+            port = parts.port or (443 if parts.scheme == "https" else 80)
+            allowed.append((parts.scheme, parts.hostname.lower(), port, parts.path.rstrip("/")))
+    return tuple(allowed)
+
+
+ALLOWED_URLS = _allowed_urls(os.environ.get("MINIGPTKB_ALLOWED_ENDPOINT_URLS", ""))
+_SUSPICIOUS_PATH = ("..", "%2e", "%2f", "%5c", "\\", "@", "%40")
+
+
+def _allowed_base(url: str) -> bool:
+    """Whether the URL is one of the allowed base URLs, or a path under it."""
+    parts = urlsplit(url.strip())
+    try:
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError:
+        return False
+    path = parts.path
+    if parts.username or parts.password or any(token in path.lower() for token in _SUSPICIOUS_PATH):
+        return False
+    for scheme, host, allowed_port, base in ALLOWED_URLS:
+        if (parts.scheme, (parts.hostname or "").lower(), port) == (scheme, host, allowed_port) and (
+            path.rstrip("/") == base or path.startswith(base + "/")
+        ):
+            return True
+    return False
 
 # Resolutions are kept briefly so a run does not look up its endpoint for
 # every request.
@@ -66,10 +99,12 @@ def _problem(host: str, port: int) -> str | None:
         if not address.is_global:
             return (f"The endpoint host {host!r} resolves to a non-public address ({address}); "
                     "only publicly reachable endpoints are allowed.")
-        if host.lower() not in ALLOWED_HOSTS and any(address in network for network in BLOCKED_NETWORKS):
-            return (f"The endpoint host {host!r} is in a network this site may not send requests to; "
-                    "please use a different endpoint.")
+        if any(address in network for network in BLOCKED_NETWORKS):
+            return BLOCKED
     return None
+
+
+BLOCKED = "blocked"  # the host is in a blocked network: allowed only as an allowed base URL
 
 
 def check_url(url: str) -> None:
@@ -92,6 +127,11 @@ def check_url(url: str) -> None:
         problem = _problem(*key)
         with _lock:
             _resolved[key] = (time.monotonic(), problem)
+    if problem == BLOCKED:
+        if _allowed_base(url):
+            return
+        raise EndpointNotAllowed(f"The endpoint {parts.hostname!r} is in a network this site may not send requests to "
+                                 "(or this address on it is not allowed); please use a different endpoint.")
     if problem:
         raise EndpointNotAllowed(problem)
 
