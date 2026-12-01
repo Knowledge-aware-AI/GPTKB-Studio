@@ -571,6 +571,11 @@ def list_models(request: ModelsRequest, http_request: Request) -> dict[str, Any]
         client = OpenAI(base_url=request.llm_url, api_key=api_key, timeout=15.0, http_client=endpoints.http_client())
         response = client.models.list()
     except Exception as exc:
+        refused = endpoints.refusal(exc)
+        if refused is not None:  # e.g. a redirect to a place this site may not send requests to
+            raise HTTPException(status_code=400, detail=str(refused)) from exc
+        # The text of an unknown endpoint's error answer was already replaced by the
+        # HTTP client (app/endpoints.py), so only the known APIs' own messages get here.
         raise HTTPException(status_code=502, detail=f"Could not list models: {exc}") from exc
 
     models = sorted({model.id for model in response.data if getattr(model, "id", None)})

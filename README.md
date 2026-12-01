@@ -105,6 +105,12 @@ API keys that users enter in the form are passed to the run in memory only:
 they are never written to disk, and they are sent only to the endpoint they
 were entered for.
 
+A custom endpoint must be a plain base URL (no `?`, `#`, `%`, `;`, `@`, `..` or
+login details), and the server only requests its model API (paths ending in
+`/models`, `/chat/completions` or `/embeddings`), checking the address again
+when it connects. Error answers of endpoints other than ScaDS.AI, OpenAI and
+OpenRouter are shown with their HTTP status only, not with their text.
+
 `deploy/` contains an example systemd unit and environment file for a hosted
 instance.
 
@@ -121,7 +127,7 @@ downloaded.
 | `app/server.py` | FastAPI server: REST API, run processes, event stream, run list and folders, per-site limits, downloads |
 | `app/disambig/` | The disambiguation pipeline: runner (`runner.py`), prompts and answer parsers (`prompts.py`, `prompts/`), SQLite schema (`store.py`), embeddings and candidate retrieval (`embeddings.py`), pacing below rate limits (`throttle.py`), HTML report (`report.py`, `assets/`) |
 | `app/runner.py` | The original string-identity crawler, and shared prompt building and pricing |
-| `app/endpoints.py` | Refuses model endpoints on private, loopback or link-local addresses, for every request including redirects |
+| `app/endpoints.py` | Checks every model request, redirects included: plain base URLs only, model API paths only, no private, loopback or link-local addresses (checked again when connecting), and unknown endpoints' error text replaced by their HTTP status |
 | `app/reasoning.py` | Finds out which reasoning controls (on/off, effort levels) a model has, by probing it |
 | `app/heartbeat.py` | Status lines in the log while a run waits for model answers, and warnings about slow requests |
 | `app/llm_errors.py` | Recognizes prompts or answers that exceed a model's context window |

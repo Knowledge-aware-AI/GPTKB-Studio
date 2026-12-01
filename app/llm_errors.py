@@ -15,8 +15,9 @@ from typing import Any
 # Phrases endpoints use when a prompt does not fit: OpenAI ("maximum context
 # length", code context_length_exceeded), vLLM and OpenRouter ("This model's /
 # endpoint's maximum context length is ..."), LiteLLM (ContextWindowExceededError),
-# and other proxies ("prompt is too long").
-_CONTEXT_PHRASES = (
+# and other proxies ("prompt is too long"). Also used by app/endpoints.py, which
+# keeps this fact when it replaces an unknown endpoint's error text.
+CONTEXT_PHRASES = (
     "context length", "context_length", "context window", "contextwindow", "maximum context",
     "prompt is too long", "input is too long", "too many input tokens", "reduce the length",
 )
@@ -37,7 +38,7 @@ def context_window_error(exc: Exception, model: str) -> ContextWindowExceeded | 
     if status not in (None, 400, 413, 422):
         return None
     text = f"{type(exc).__name__} {exc}".lower()
-    if not any(phrase in text for phrase in _CONTEXT_PHRASES):
+    if not any(phrase in text for phrase in CONTEXT_PHRASES):
         return None
     return ContextWindowExceeded(
         f"the prompt does not fit the context window of {model} (endpoint said: {str(exc)[:240]})"
