@@ -250,6 +250,20 @@ class ModelListApiTest(unittest.TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("plain base URL", response.json()["detail"])
 
+    def test_preset_endpoints_only(self):
+        from app import server
+        client = TestClient(server.app)
+        with mock.patch.object(server, "PRESET_ENDPOINTS_ONLY", True):
+            for url in ("https://example.org/v1", "https://llm.scads.ai/v1/key/list", "https://llm.scads.ai",
+                        "https://LLM.scads.ai/V1", " https://llm.scads.ai/v1", "https://llm.scads.ai/v1?"):
+                with self.subTest(url=url):
+                    response = client.post("/api/models", json={"llm_url": url, "api_key": "x"})
+                    self.assertEqual(response.status_code, 400)
+                    self.assertIn("only uses the endpoints offered", response.json()["detail"])
+            server._check_endpoint("https://api.openai.com/v1/")
+            server._check_endpoint("https://llm.scads.ai/v1")
+            self.assertTrue(client.get("/api/site").json()["preset_endpoints_only"])
+
 
 if __name__ == "__main__":
     unittest.main()

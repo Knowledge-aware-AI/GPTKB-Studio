@@ -96,6 +96,7 @@ Environment variables:
 | `MINIGPTKB_MAX_SHARED_KEY_RUNS` | How many runs may use the shared key at the same time (default: no limit). |
 | `MINIGPTKB_SHARED_KEY_RUNS_PER_DAY` | How many runs one address may start or resume on the shared key within 24 hours (default: no limit). Counted in memory only, so no addresses are stored. |
 | `MINIGPTKB_FORM_OPTIONS_ONLY` | Set to `1` on a public instance to refuse run settings the form does not offer (pacing off, the classic pipeline, other numbers of facts per entity). |
+| `MINIGPTKB_PRESET_ENDPOINTS_ONLY` | Set to `1` on a public instance to allow only the endpoints the form offers (ScaDS.AI, OpenAI, OpenRouter): the form has no custom URL, and the server refuses any other endpoint. |
 | `MINIGPTKB_SITE_LABEL` | A label shown in red under the app name, e.g. `Sandbox` on an internal test instance (default: none). |
 | `MINIGPTKB_BLOCKED_ENDPOINT_NETWORKS` | Comma-separated address ranges that may not be used as model endpoints either, e.g. an institution's own networks whose services have public addresses but are meant for internal use only (default: none). |
 | `MINIGPTKB_ALLOWED_ENDPOINT_URLS` | Comma-separated base URLs exempt from `MINIGPTKB_BLOCKED_ENDPOINT_NETWORKS`, e.g. the inference API the instance is meant to use (`https://llm.example.org/v1`): exactly that base URL and paths under it, nothing else on that host (default: none). |

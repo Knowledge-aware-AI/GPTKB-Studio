@@ -111,6 +111,10 @@ SITE_LABEL = os.environ.get("MINIGPTKB_SITE_LABEL", "").strip() or None
 SHARED_KEY_RUNS_PER_DAY = _env_int("MINIGPTKB_SHARED_KEY_RUNS_PER_DAY")
 FORM_OPTIONS_ONLY = os.environ.get("MINIGPTKB_FORM_OPTIONS_ONLY", "").strip() == "1"
 FORM_FACTS_MULTIPLIERS = (0.5, 1.0, 2.0)
+# A public instance can be limited to the endpoints the form offers, so that
+# no user-entered URL is ever requested.
+PRESET_ENDPOINTS = (SCADS_ENDPOINT, "https://api.openai.com/v1", "https://openrouter.ai/api/v1")
+PRESET_ENDPOINTS_ONLY = os.environ.get("MINIGPTKB_PRESET_ENDPOINTS_ONLY", "").strip() == "1"
 
 RUNS_DIR.mkdir(parents=True, exist_ok=True)
 MP_CONTEXT = mp.get_context("spawn")
@@ -281,7 +285,13 @@ def _audit(action: str, http_request: Request | None, *urls: str | None, **detai
 def _check_endpoint(url: str) -> None:
     """Refuses endpoints on private, loopback or link-local addresses (see
     app/endpoints.py), so user-entered URLs cannot reach the server's own
-    network."""
+    network. With PRESET_ENDPOINTS_ONLY, only the preset endpoints pass."""
+    # Exact match (only a trailing slash may differ): the clients use the URL as sent.
+    if PRESET_ENDPOINTS_ONLY and url.rstrip("/") not in PRESET_ENDPOINTS:
+        raise HTTPException(
+            status_code=400,
+            detail="This site only uses the endpoints offered in the form (ScaDS.AI, OpenAI, OpenRouter).",
+        )
     try:
         endpoints.check_url(url)
     except endpoints.EndpointNotAllowed as exc:
@@ -535,7 +545,7 @@ for _slug in ("accessibility", "imprint", "privacy", "terms"):
 @app.get("/api/site")
 def site_settings() -> dict[str, Any]:
     """What this site allows on the shared key, and its label, for the page."""
-    return {"shared_key_minutes": _shared_key_minutes, "max_shared_key_runs": MAX_SHARED_KEY_RUNS, "label": SITE_LABEL}
+    return {"shared_key_minutes": _shared_key_minutes, "max_shared_key_runs": MAX_SHARED_KEY_RUNS, "label": SITE_LABEL, "preset_endpoints_only": PRESET_ENDPOINTS_ONLY}
 
 
 @app.get("/api/languages")

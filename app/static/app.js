@@ -1091,7 +1091,15 @@ function buildTabController(tabId, root) {
 
   function syncEndpointSelectionFromUrl() {
     const normalized = normalizeUrl(llmUrl.value);
-    endpointSelect.value = KNOWN_ENDPOINTS.includes(normalized) ? normalized : "custom";
+    if (KNOWN_ENDPOINTS.includes(normalized)) {
+      endpointSelect.value = normalized;
+    } else if (siteSettings.preset_endpoints_only) {
+      // e.g. the settings of an older run on a custom endpoint
+      llmUrl.value = SCADS_ENDPOINT;
+      endpointSelect.value = SCADS_ENDPOINT;
+    } else {
+      endpointSelect.value = "custom";
+    }
   }
 
   function setModelOptions(models) {
@@ -1233,6 +1241,18 @@ function buildTabController(tabId, root) {
     freeKeyRuntime.classList.toggle("hidden", !(minutes && usesSharedKey()));
   }
   siteSettingsPromise.then(updateFreeKeyNote);
+  // A site limited to the preset endpoints does not offer a custom URL.
+  siteSettingsPromise.then(() => {
+    if (!siteSettings.preset_endpoints_only) return;
+    const customOption = endpointSelect.querySelector('option[value="custom"]');
+    if (!customOption) return;
+    const wasCustom = endpointSelect.value === "custom";
+    customOption.remove();
+    if (wasCustom) {
+      endpointSelect.value = SCADS_ENDPOINT;
+      endpointSelect.dispatchEvent(new Event("change"));
+    }
+  });
 
   function syncRoleCustomInput(picker) {
     const typed = picker.select.value === CUSTOM_ROLE_MODEL;
