@@ -1093,7 +1093,7 @@ function buildTabController(tabId, root) {
     const normalized = normalizeUrl(llmUrl.value);
     if (KNOWN_ENDPOINTS.includes(normalized)) {
       endpointSelect.value = normalized;
-    } else if (siteSettings.preset_endpoints_only) {
+    } else if (!siteSettings.custom_endpoints) {
       // e.g. the settings of an older run on a custom endpoint
       llmUrl.value = SCADS_ENDPOINT;
       endpointSelect.value = SCADS_ENDPOINT;
@@ -1241,9 +1241,9 @@ function buildTabController(tabId, root) {
     freeKeyRuntime.classList.toggle("hidden", !(minutes && usesSharedKey()));
   }
   siteSettingsPromise.then(updateFreeKeyNote);
-  // A site limited to the preset endpoints does not offer a custom URL.
+  // Only a site that allows custom endpoints offers a custom URL.
   siteSettingsPromise.then(() => {
-    if (!siteSettings.preset_endpoints_only) return;
+    if (siteSettings.custom_endpoints) return;
     const customOption = endpointSelect.querySelector('option[value="custom"]');
     if (!customOption) return;
     const wasCustom = endpointSelect.value === "custom";

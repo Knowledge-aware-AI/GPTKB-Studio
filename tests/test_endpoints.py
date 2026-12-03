@@ -246,23 +246,40 @@ class ModelListApiTest(unittest.TestCase):
     def test_refused_endpoint_gets_a_reason(self):
         from app import server
         client = TestClient(server.app)
-        response = client.post("/api/models", json={"llm_url": "https://1.1.1.1/key/generate?", "api_key": ""})
+        with mock.patch.object(server, "ALLOW_CUSTOM_ENDPOINTS", True):
+            response = client.post("/api/models", json={"llm_url": "https://1.1.1.1/key/generate?", "api_key": ""})
         self.assertEqual(response.status_code, 400)
         self.assertIn("plain base URL", response.json()["detail"])
 
-    def test_preset_endpoints_only(self):
+    def test_only_preset_endpoints_by_default(self):
         from app import server
         client = TestClient(server.app)
-        with mock.patch.object(server, "PRESET_ENDPOINTS_ONLY", True):
-            for url in ("https://example.org/v1", "https://llm.scads.ai/v1/key/list", "https://llm.scads.ai",
-                        "https://LLM.scads.ai/V1", " https://llm.scads.ai/v1", "https://llm.scads.ai/v1?"):
-                with self.subTest(url=url):
-                    response = client.post("/api/models", json={"llm_url": url, "api_key": "x"})
-                    self.assertEqual(response.status_code, 400)
-                    self.assertIn("only uses the endpoints offered", response.json()["detail"])
-            server._check_endpoint("https://api.openai.com/v1/")
-            server._check_endpoint("https://llm.scads.ai/v1")
-            self.assertTrue(client.get("/api/site").json()["preset_endpoints_only"])
+        self.assertFalse(server.ALLOW_CUSTOM_ENDPOINTS)
+        for url in ("https://example.org/v1", "https://llm.scads.ai/v1/key/list", "https://llm.scads.ai",
+                    "https://LLM.scads.ai/V1", " https://llm.scads.ai/v1", "https://llm.scads.ai/v1?"):
+            with self.subTest(url=url):
+                response = client.post("/api/models", json={"llm_url": url, "api_key": "x"})
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("only uses the endpoints offered", response.json()["detail"])
+        server._check_endpoint("https://api.openai.com/v1/")
+        server._check_endpoint("https://llm.scads.ai/v1")
+        self.assertFalse(client.get("/api/site").json()["custom_endpoints"])
+
+
+class EnvFlagTest(unittest.TestCase):
+    def test_values(self):
+        from app.envflags import env_flag
+        cases = {"": False, "1": True, "YES": True, " true ": True, "on": True,
+                 "0": False, "no": False, "False": False, "off": False}
+        for value, expected in cases.items():
+            with self.subTest(value=value), mock.patch.dict("os.environ", {"X_FLAG": value}):
+                self.assertIs(env_flag("X_FLAG"), expected)
+        with mock.patch.dict("os.environ", {}, clear=True):
+            self.assertTrue(env_flag("X_FLAG", default=True))
+        for value in ("y", "2", "enabled", "ja"):
+            with self.subTest(value=value), mock.patch.dict("os.environ", {"X_FLAG": value}), \
+                    self.assertRaises(RuntimeError):
+                env_flag("X_FLAG")
 
 
 if __name__ == "__main__":

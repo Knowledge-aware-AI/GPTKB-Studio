@@ -47,9 +47,10 @@ import httpcore
 import httpx
 from openai import DefaultHttpxClient
 
+from app.envflags import env_flag
 from app.llm_errors import CONTEXT_PHRASES
 
-ALLOW_PRIVATE = os.environ.get("MINIGPTKB_ALLOW_PRIVATE_ENDPOINTS", "").strip().lower() in ("1", "true", "yes")
+ALLOW_PRIVATE = env_flag("MINIGPTKB_ALLOW_PRIVATE_ENDPOINTS")
 
 # The paths of the model API that the server requests (model list, chat, embeddings).
 API_PATH_SUFFIXES = ("/models", "/chat/completions", "/embeddings")

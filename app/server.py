@@ -39,6 +39,7 @@ from openai import OpenAI
 from pydantic import BaseModel, Field
 
 from app import endpoints
+from app.envflags import env_flag
 from app.redact import redactor
 from app.runner import (
     KBCConfig,
@@ -109,12 +110,17 @@ SITE_LABEL = os.environ.get("MINIGPTKB_SITE_LABEL", "").strip() or None
 # pipeline, other numbers of facts per entity): those are for experiments
 # through the API, on an internal instance.
 SHARED_KEY_RUNS_PER_DAY = _env_int("MINIGPTKB_SHARED_KEY_RUNS_PER_DAY")
-FORM_OPTIONS_ONLY = os.environ.get("MINIGPTKB_FORM_OPTIONS_ONLY", "").strip() == "1"
+FORM_OPTIONS_ONLY = env_flag("MINIGPTKB_FORM_OPTIONS_ONLY")
 FORM_FACTS_MULTIPLIERS = (0.5, 1.0, 2.0)
-# A public instance can be limited to the endpoints the form offers, so that
-# no user-entered URL is ever requested.
+# Only the endpoints the form offers are used, so no user-entered URL is ever
+# requested, unless an internal instance explicitly allows custom endpoints.
 PRESET_ENDPOINTS = (SCADS_ENDPOINT, "https://api.openai.com/v1", "https://openrouter.ai/api/v1")
-PRESET_ENDPOINTS_ONLY = os.environ.get("MINIGPTKB_PRESET_ENDPOINTS_ONLY", "").strip() == "1"
+if "MINIGPTKB_PRESET_ENDPOINTS_ONLY" in os.environ:
+    raise RuntimeError(
+        "MINIGPTKB_PRESET_ENDPOINTS_ONLY was replaced: only the preset endpoints are allowed by default; "
+        "remove the variable (set MINIGPTKB_ALLOW_CUSTOM_ENDPOINTS=1 to allow custom endpoints)."
+    )
+ALLOW_CUSTOM_ENDPOINTS = env_flag("MINIGPTKB_ALLOW_CUSTOM_ENDPOINTS")
 
 RUNS_DIR.mkdir(parents=True, exist_ok=True)
 MP_CONTEXT = mp.get_context("spawn")
@@ -285,9 +291,9 @@ def _audit(action: str, http_request: Request | None, *urls: str | None, **detai
 def _check_endpoint(url: str) -> None:
     """Refuses endpoints on private, loopback or link-local addresses (see
     app/endpoints.py), so user-entered URLs cannot reach the server's own
-    network. With PRESET_ENDPOINTS_ONLY, only the preset endpoints pass."""
+    network. Unless ALLOW_CUSTOM_ENDPOINTS, only the preset endpoints pass."""
     # Exact match (only a trailing slash may differ): the clients use the URL as sent.
-    if PRESET_ENDPOINTS_ONLY and url.rstrip("/") not in PRESET_ENDPOINTS:
+    if not ALLOW_CUSTOM_ENDPOINTS and url.rstrip("/") not in PRESET_ENDPOINTS:
         raise HTTPException(
             status_code=400,
             detail="This site only uses the endpoints offered in the form (ScaDS.AI, OpenAI, OpenRouter).",
@@ -545,7 +551,7 @@ for _slug in ("accessibility", "imprint", "privacy", "terms"):
 @app.get("/api/site")
 def site_settings() -> dict[str, Any]:
     """What this site allows on the shared key, and its label, for the page."""
-    return {"shared_key_minutes": _shared_key_minutes, "max_shared_key_runs": MAX_SHARED_KEY_RUNS, "label": SITE_LABEL, "preset_endpoints_only": PRESET_ENDPOINTS_ONLY}
+    return {"shared_key_minutes": _shared_key_minutes, "max_shared_key_runs": MAX_SHARED_KEY_RUNS, "label": SITE_LABEL, "custom_endpoints": ALLOW_CUSTOM_ENDPOINTS}
 
 
 @app.get("/api/languages")
