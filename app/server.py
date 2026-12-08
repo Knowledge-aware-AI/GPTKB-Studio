@@ -542,14 +542,14 @@ def index() -> FileResponse:
 
 
 # The legal pages linked from the footer, at the same addresses as on gptkb.org
-# (plus the terms of use).
+# (plus the terms of use), and the about page.
 def _legal_page(slug: str):
     def page() -> FileResponse:
         return FileResponse(STATIC_DIR / f"{slug}.html")
     return page
 
 
-for _slug in ("accessibility", "imprint", "privacy", "terms"):
+for _slug in ("about", "accessibility", "imprint", "privacy", "terms"):
     app.add_api_route(f"/{_slug}/", _legal_page(_slug), methods=["GET"], include_in_schema=False)
     app.add_api_route(f"/{_slug}", _legal_page(_slug), methods=["GET"], include_in_schema=False)
 

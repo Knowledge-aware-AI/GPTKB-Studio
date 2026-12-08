@@ -328,3 +328,14 @@ class RunExpiryTest(SiteTestCase):
     def test_site_reports_the_retention(self):
         with mock.patch.object(server, "RUN_RETENTION_DAYS", 14):
             self.assertEqual(self.client.get("/api/site").json()["run_retention_days"], 14)
+
+
+class StaticPagesTest(SiteTestCase):
+    def test_about_and_legal_pages(self):
+        for slug in ("about", "accessibility", "imprint", "privacy", "terms"):
+            for path in (f"/{slug}/", f"/{slug}"):
+                response = self.client.get(path)
+                self.assertEqual(response.status_code, 200, path)
+                self.assertIn('href="/about/"', response.text)
+        self.assertIn("arxiv.org/abs/2611.36191", self.client.get("/about/").text)
+        self.assertIn("arxiv.org/abs/2611.36191", self.client.get("/").text)

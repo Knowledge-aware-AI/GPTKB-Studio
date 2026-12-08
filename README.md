@@ -135,7 +135,7 @@ downloaded, and they are never deleted by `MINIGPTKB_RUN_RETENTION_DAYS`.
 | `app/llm_errors.py` | Recognizes prompts or answers that exceed a model's context window |
 | `app/redact.py` | Removes API keys from log lines and failure records |
 | `app/usage.py` | Per-run counts of model calls and tokens (`usage.json`) |
-| `app/static/` | The browser application (plain JavaScript, no build step) and the legal pages |
+| `app/static/` | The browser application (plain JavaScript, no build step), the about page and the legal pages |
 | `app/vendor/` | vis-network, for the graph view |
 | `deploy/` | Example systemd unit and environment file for a hosted instance |
 | `tests/` | Unit tests: `python -m unittest discover -s tests` |
