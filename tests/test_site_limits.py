@@ -338,4 +338,6 @@ class StaticPagesTest(SiteTestCase):
                 self.assertEqual(response.status_code, 200, path)
                 self.assertIn('href="/about/"', response.text)
         self.assertIn("arxiv.org/abs/2611.36191", self.client.get("/about/").text)
-        self.assertIn("arxiv.org/abs/2611.36191", self.client.get("/").text)
+        home = self.client.get("/").text
+        self.assertIn("arxiv.org/abs/2611.36191", home)
+        self.assertIn('class="rail-github" href="/about/"', home)
