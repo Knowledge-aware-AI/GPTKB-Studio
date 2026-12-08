@@ -121,6 +121,12 @@ if "MINIGPTKB_PRESET_ENDPOINTS_ONLY" in os.environ:
         "remove the variable (set MINIGPTKB_ALLOW_CUSTOM_ENDPOINTS=1 to allow custom endpoints)."
     )
 ALLOW_CUSTOM_ENDPOINTS = env_flag("MINIGPTKB_ALLOW_CUSTOM_ENDPOINTS")
+# A public instance deletes runs this many days after they were started
+# (unset: runs are kept). Runs in read-only (locked) folders, e.g. the demo's
+# showcase, are never deleted; neither are active runs.
+RUN_RETENTION_DAYS = _env_int("MINIGPTKB_RUN_RETENTION_DAYS")
+if RUN_RETENTION_DAYS is not None and RUN_RETENTION_DAYS < 1:
+    raise RuntimeError("MINIGPTKB_RUN_RETENTION_DAYS must be at least 1 (leave it unset to keep runs).")
 
 RUNS_DIR.mkdir(parents=True, exist_ok=True)
 MP_CONTEXT = mp.get_context("spawn")
@@ -551,7 +557,8 @@ for _slug in ("accessibility", "imprint", "privacy", "terms"):
 @app.get("/api/site")
 def site_settings() -> dict[str, Any]:
     """What this site allows on the shared key, and its label, for the page."""
-    return {"shared_key_minutes": _shared_key_minutes, "max_shared_key_runs": MAX_SHARED_KEY_RUNS, "label": SITE_LABEL, "custom_endpoints": ALLOW_CUSTOM_ENDPOINTS}
+    return {"shared_key_minutes": _shared_key_minutes, "max_shared_key_runs": MAX_SHARED_KEY_RUNS, "label": SITE_LABEL,
+            "custom_endpoints": ALLOW_CUSTOM_ENDPOINTS, "run_retention_days": RUN_RETENTION_DAYS}
 
 
 @app.get("/api/languages")
@@ -1511,6 +1518,94 @@ def _catch_up_report_rewrites() -> None:
             _schedule_report_rewrite(run_dir)
 
 
+# Run expiry (MINIGPTKB_RUN_RETENTION_DAYS): checked at startup and then
+# every hour.
+RUN_EXPIRY_INTERVAL_SECONDS = 3600
+
+
+def _run_started(run_dir: Path, config: Any) -> float:
+    """When a run was started (its first session; resumes do not count), as a timestamp."""
+    started = _parse_iso_datetime(config.get("started_at")) if isinstance(config, dict) else None
+    if started is not None:
+        return started.timestamp()
+    return _last_modified(run_dir)
+
+
+def _expire_runs(now: float | None = None) -> list[str]:
+    """Deletes the runs started more than RUN_RETENTION_DAYS ago, except
+    active runs and runs in locked folders, then the unlocked folders that are
+    as old and hold no run. Returns the ids of the deleted runs."""
+    if not RUN_RETENTION_DAYS:
+        return []
+    cutoff = (time.time() if now is None else now) - RUN_RETENTION_DAYS * 86400
+    expired: list[str] = []
+    try:
+        run_dirs = [d for d in RUNS_DIR.iterdir() if d.is_dir() and not d.name.startswith("_")]
+    except OSError:
+        return []
+    for run_dir in run_dirs:
+        config = _read_json(run_dir / "runConfig.json")
+        folder_id = config.get("folder_id") if isinstance(config, dict) else None
+        if _folder_is_locked(folder_id) or _run_started(run_dir, config) >= cutoff:
+            continue
+        # Moved out of the way under the lock that starts and resumes take,
+        # so a run cannot be resumed while it is being deleted. The name
+        # starts with "_", so the run list no longer shows it.
+        trash = RUNS_DIR / f"_expired-{run_dir.name}"
+        with _shared_key_slots_lock:
+            if _is_run_active(run_dir.name) or not run_dir.is_dir():
+                continue
+            try:
+                run_dir.rename(trash)
+            except OSError as exc:
+                print(f"Could not delete expired run {run_dir.name}: {exc}", flush=True)
+                continue
+        shutil.rmtree(trash, ignore_errors=True)
+        with _summary_cache_lock:
+            _summary_cache.pop(run_dir.name, None)
+        expired.append(run_dir.name)
+    # Left-overs of a deletion that was interrupted.
+    for trash in RUNS_DIR.glob("_expired-*"):
+        shutil.rmtree(trash, ignore_errors=True)
+
+    used_folders = set()
+    for run_dir in RUNS_DIR.iterdir():
+        if run_dir.is_dir() and not run_dir.name.startswith("_"):
+            config = _read_json(run_dir / "runConfig.json")
+            if isinstance(config, dict) and config.get("folder_id"):
+                used_folders.add(config["folder_id"])
+    with _folders_lock:
+        folders = _read_folders_unlocked()
+        kept = []
+        for folder in folders:
+            created = _parse_iso_datetime(folder.get("created_at"))
+            if (not folder.get("locked") and folder.get("id") not in used_folders
+                    and created is not None and created.timestamp() < cutoff):
+                continue
+            kept.append(folder)
+        if len(kept) != len(folders):
+            _write_folders_unlocked(kept)
+    if expired:
+        print(f"Deleted {len(expired)} run(s) started more than {RUN_RETENTION_DAYS} days ago: "
+              f"{', '.join(sorted(expired))}", flush=True)
+    return expired
+
+
+def _expire_runs_forever() -> None:
+    while True:
+        try:
+            _expire_runs()
+        except Exception as exc:  # never let the sweep thread die
+            print(f"Run expiry failed: {exc!r}", flush=True)
+        time.sleep(RUN_EXPIRY_INTERVAL_SECONDS)
+
+
+@app.on_event("startup")
+def _start_run_expiry() -> None:
+    if RUN_RETENTION_DAYS:
+        threading.Thread(target=_expire_runs_forever, name="run-expiry", daemon=True).start()
+
+
 def _terminate_active_process(ctrl: RunController, reason: str = "stopped_by_user") -> bool:
     process = ctrl.process
     if process is None or not process.is_alive():
@@ -1904,6 +1999,8 @@ def resume_historical_run(run_id: str, request: RunRequest, http_request: Reques
     html_index_url = f"/runs/{run_id}/html/index.html"
     _check_endpoint(request.llm_url)
     with _shared_key_slots_lock:
+        if not run_dir.is_dir():  # deleted meanwhile, e.g. expired
+            raise HTTPException(status_code=404, detail="Run not found.")
         shared_key_seconds = _apply_shared_key_limits(request, pipeline, run_dir, _client_key(http_request))
         config_data = _runner_config(request, pipeline)
         started_at = str(

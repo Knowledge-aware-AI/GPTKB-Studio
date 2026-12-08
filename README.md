@@ -97,6 +97,7 @@ Environment variables (on/off settings take `1`/`true`/`yes`/`on` or `0`/`false`
 | `MINIGPTKB_SHARED_KEY_RUNS_PER_DAY` | How many runs one address may start or resume on the shared key within 24 hours (default: no limit). Counted in memory only, so no addresses are stored. |
 | `MINIGPTKB_FORM_OPTIONS_ONLY` | Set to `1` on a public instance to refuse run settings the form does not offer (pacing off, the classic pipeline, other numbers of facts per entity). |
 | `MINIGPTKB_ALLOW_CUSTOM_ENDPOINTS` | Set to `1` to allow model endpoints other than the ones the form offers (ScaDS.AI, OpenAI, OpenRouter), e.g. on an internal instance or for a self-hosted model. By default the form has no custom URL and the server refuses any other endpoint. |
+| `MINIGPTKB_RUN_RETENTION_DAYS` | Delete runs this many days after they were started, checked hourly (default: runs are kept). Runs in read-only folders (see below) and active runs are never deleted; unlocked folders as old as that and without runs are removed too. The page then says so under the folder picker. |
 | `MINIGPTKB_SITE_LABEL` | A label shown in red under the app name, e.g. `Sandbox` on an internal test instance (default: none). |
 | `MINIGPTKB_BLOCKED_ENDPOINT_NETWORKS` | Comma-separated address ranges that may not be used as model endpoints either, e.g. an institution's own networks whose services have public addresses but are meant for internal use only (default: none). |
 | `MINIGPTKB_ALLOWED_ENDPOINT_URLS` | Comma-separated base URLs exempt from `MINIGPTKB_BLOCKED_ENDPOINT_NETWORKS`, e.g. the inference API the instance is meant to use (`https://llm.example.org/v1`): exactly that base URL and paths under it, nothing else on that host (default: none). |
@@ -119,7 +120,7 @@ A folder can be made read-only, e.g. for showcase runs on a public instance,
 by adding `"locked": true` to its entry in `<runs dir>/_folders.json` on the
 server. Nobody can then rename or delete it, delete, move, resume or stop its
 runs, or put other runs into it; its runs can still be explored, watched and
-downloaded.
+downloaded, and they are never deleted by `MINIGPTKB_RUN_RETENTION_DAYS`.
 
 ## Repository layout
 

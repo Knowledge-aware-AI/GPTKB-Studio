@@ -1155,6 +1155,18 @@ details.advanced[open] summary::before {
   line-height: 1.4;
 }
 
+/* Shown only on a site that deletes runs (MINIGPTKB_RUN_RETENTION_DAYS). */
+.hero-note-warning {
+  display: block;
+  margin-top: 4px;
+  color: #c62828;
+  font-weight: 600;
+}
+
+.hero-note-warning.hidden {
+  display: none;
+}
+
 .hero-actions button {
   border-radius: 8px;
   padding: 0 18px;

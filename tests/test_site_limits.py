@@ -7,6 +7,7 @@ import json
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -113,7 +114,7 @@ class SharedKeyLimitTest(SiteTestCase):
 
     def test_site_settings(self):
         with mock.patch.object(server, "_shared_key_minutes", 10), mock.patch.object(server, "MAX_SHARED_KEY_RUNS", 20):
-            self.assertEqual(self.client.get("/api/site").json(), {"shared_key_minutes": 10, "max_shared_key_runs": 20, "label": None, "custom_endpoints": False})
+            self.assertEqual(self.client.get("/api/site").json(), {"shared_key_minutes": 10, "max_shared_key_runs": 20, "label": None, "custom_endpoints": False, "run_retention_days": None})
 
 
 class PublicSiteTest(SiteTestCase):
@@ -273,3 +274,57 @@ class LockedFolderTest(SiteTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RunExpiryTest(SiteTestCase):
+    NOW = datetime(2026, 12, 20, 12, 0, 0)
+
+    def setUp(self):
+        super().setUp()
+        (self.runs / "_folders.json").write_text(json.dumps({"folders": [
+            {"id": "showcase", "name": "Showcase", "locked": True, "created_at": "2026-01-01T00:00:00"},
+            {"id": "oldempty", "name": "Old, empty", "created_at": "2026-11-01T00:00:00"},
+            {"id": "oldused", "name": "Old, used", "created_at": "2026-11-01T00:00:00"},
+            {"id": "newempty", "name": "New, empty", "created_at": "2026-12-19T00:00:00"},
+        ]}))
+
+    def make_started_run(self, run_id, started_at, folder_id=None):
+        run_dir = self.make_run(run_id, folder_id)
+        server._update_run_config(run_dir, started_at=started_at)
+        return run_dir
+
+    def expire(self, days=14):
+        with mock.patch.object(server, "RUN_RETENTION_DAYS", days):
+            return server._expire_runs(now=self.NOW.timestamp())
+
+    def test_old_runs_are_deleted_showcase_and_recent_ones_kept(self):
+        self.make_started_run("old", (self.NOW - timedelta(days=15)).isoformat())
+        self.make_started_run("recent", (self.NOW - timedelta(days=13)).isoformat(), folder_id="oldused")
+        self.make_started_run("show", "2026-01-01T00:00:00", folder_id="showcase")
+        self.assertEqual(self.expire(), ["old"])
+        self.assertEqual(sorted(p.name for p in self.runs.iterdir() if p.is_dir()), ["recent", "show"])
+        folders = [f["id"] for f in json.loads((self.runs / "_folders.json").read_text())["folders"]]
+        self.assertEqual(folders, ["showcase", "oldused", "newempty"])
+        self.assertEqual([run["run_id"] for run in self.client.get("/api/runs").json()["runs"]].count("old"), 0)
+
+    def test_active_runs_are_kept(self):
+        self.make_started_run("busy", "2026-01-01T00:00:00")
+        ctrl = server._prepare_controller("busy", self.runs / "busy")
+        ctrl.process = FakeProcess()
+        self.assertEqual(self.expire(), [])
+        ctrl.process.alive = False
+        self.assertEqual(self.expire(), ["busy"])
+
+    def test_resumes_do_not_extend_a_run(self):
+        self.make_started_run("resumed", (self.NOW - timedelta(days=20)).isoformat())
+        server._update_run_config(self.runs / "resumed", resumed_at=self.NOW.isoformat())
+        self.assertEqual(self.expire(), ["resumed"])
+
+    def test_nothing_is_deleted_without_a_retention(self):
+        self.make_started_run("old", "2026-01-01T00:00:00")
+        self.assertEqual(self.expire(days=None), [])
+        self.assertTrue((self.runs / "old").is_dir())
+
+    def test_site_reports_the_retention(self):
+        with mock.patch.object(server, "RUN_RETENTION_DAYS", 14):
+            self.assertEqual(self.client.get("/api/site").json()["run_retention_days"], 14)
