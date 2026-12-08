@@ -604,14 +604,13 @@ function buildTabController(tabId, root) {
   const topicInput = root.querySelector('input[name="topic"]');
   const folderSelect = root.querySelector('[data-role="folder-select"]');
   const newFolderNameInput = root.querySelector('[data-role="new-folder-name"]');
-  // On a site that deletes runs after a while (the public demo), say so under
-  // the folder picker.
+  // On a site that deletes runs after a while (the public demo), the note
+  // under the folder picker says so.
   const retentionNote = root.querySelector('[data-role="retention-note"]');
   siteSettingsPromise.then(() => {
     const days = Number(siteSettings.run_retention_days);
     if (!retentionNote || !days) return;
-    retentionNote.textContent = `Runs are deleted automatically ${days} days after they start, except showcase runs.`;
-    retentionNote.classList.remove("hidden");
+    retentionNote.textContent = ` and deleted automatically ${days} days after they start`;
   });
   // The new-folder name field sits under the folder picker and is shown only for "+ New folder…".
   const newFolderNameLabel = newFolderNameInput;
