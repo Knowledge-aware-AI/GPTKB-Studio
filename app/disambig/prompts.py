@@ -233,15 +233,51 @@ def _first_json_value(text: str) -> Any:
     raise ParsingError(f"No valid JSON found in response ({last_error})" if last_error else "No JSON found in response")
 
 
+class SalvagedFacts(list):
+    """The complete facts of an answer that broke off in the middle of its list."""
+
+
+def _salvage_list(text: str) -> SalvagedFacts | None:
+    """The complete objects at the start of a JSON list that breaks off (e.g.
+    a model or endpoint that stops mid-answer, sometimes while reporting a
+    normal end): everything up to the last complete object is kept."""
+    value = remove_json_delimiters(clean_output(text))
+    start = value.find("[")
+    if start < 0:
+        return None
+    decoder = json.JSONDecoder()
+    items, position = SalvagedFacts(), start + 1
+    while True:
+        while position < len(value) and value[position] in " \t\r\n,":
+            position += 1
+        if position >= len(value) or value[position] == "]":
+            break
+        try:
+            item, position = decoder.raw_decode(value, position)
+        except json.JSONDecodeError:
+            break  # the object the answer broke off in
+        items.append(item)
+    return items if any(isinstance(item, dict) for item in items) else None
+
+
 def parse_elicitation(text: str) -> list[dict[str, str]]:
     """Accepts GPTKB Studio's {"s","p","o"} list (what its prompt asks for) as
-    well as GPTKB 2.0's {"facts": [{"subject","predicate","object"}]}."""
-    data = _first_json_value(text)
+    well as GPTKB 2.0's {"facts": [{"subject","predicate","object"}]}. From an
+    answer that breaks off, the complete facts are kept (as SalvagedFacts)."""
+    try:
+        data = _first_json_value(text)
+    except ParsingError:
+        data = _salvage_list(text)
+        if data is None:
+            raise
     if isinstance(data, dict):
         data = data.get("facts", data.get("triples", data.get("results")))
     if not isinstance(data, list):
-        raise ParsingError("Expected a JSON list of triples")
-    triples = []
+        # A whole first object parsed, but the list it starts broke off.
+        data = _salvage_list(text)
+        if data is None:
+            raise ParsingError("Expected a JSON list of triples")
+    triples = SalvagedFacts() if isinstance(data, SalvagedFacts) else []
     for row in data:
         if not isinstance(row, dict):
             continue

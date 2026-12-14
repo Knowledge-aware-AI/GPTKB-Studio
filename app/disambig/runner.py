@@ -1068,6 +1068,11 @@ class DisambiguatedKBCRunner:
                     )
                 self.db.commit()
                 continue
+            if isinstance(facts, P.SalvagedFacts):
+                self._log(
+                    f"The answer for {entity['label']} broke off in the middle; keeping its {len(facts)} complete facts.",
+                    "warning",
+                )
             count = self._commit_new_triples(entity, facts)
             self.db.execute(
                 "UPDATE entities SET status = 'explored', num_triples = ? WHERE id = ?", (count, entity["id"])

@@ -438,6 +438,17 @@ class RunnerTest(unittest.TestCase):
         self.assertTrue(any("API key had no credits left" in page.read_text()
                             for page in (run_dir / "html").rglob("*.html")))
 
+    def test_answer_that_breaks_off_keeps_its_complete_facts(self):
+        def broken_off(user, fake):
+            full = fake("elicitation", "", user)
+            return full[: full.rindex("}") - 3]  # inside the last fact, "finished" as normal
+        db, events, calls = self.run_with_elicitation(broken_off)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM failures").fetchone()[0], 0)
+        self.assertGreater(db.execute("SELECT COUNT(*) FROM triples").fetchone()[0], 0)
+        self.assertEqual(db.execute("SELECT status FROM entities WHERE id = 'E0'").fetchone()[0], "explored")
+        warnings = [e["message"] for e in events if e["type"] == "log" and e.get("level") == "warning"]
+        self.assertTrue(any("broke off in the middle; keeping its" in m for m in warnings))
+
     def test_cut_off_answer_that_parses_is_kept(self):
         def cut_off(user, fake):
             raise ContextWindowExceeded("cut off", text=fake("elicitation", "", user) + "\nAnd also")
@@ -475,6 +486,25 @@ class UnitTest(unittest.TestCase):
         self.assertEqual(P.parse_choice("G"), 7)  # out of range -> caller retries
         self.assertIsNone(P.parse_choice("G", "A-F"))
         self.assertEqual(P.parse_choice("<think>maybe A? or C</think>\nC"), 3)
+
+    def test_parse_elicitation_keeps_the_complete_facts_of_a_cut_off_answer(self):
+        cut_off = (
+            '[\n  {"s": "Christmas Oratorio", "p": "composer", "o": "Johann Sebastian Bach"},\n'
+            '  {"s": "Christmas Oratorio", "p": "catalogue number", "o": "BWV 248"},\n'
+            '  {\n    "s": "Christmas Oratorio",\n    "p": "source text",\n    "o": "Isa'
+        )
+        for text in (cut_off, "```json\n" + cut_off,
+                     '{"facts": [{"subject": "A", "predicate": "p", "object": "B"}, {"subject": "A", "predi'):
+            facts = P.parse_elicitation(text)
+            self.assertIsInstance(facts, P.SalvagedFacts, text)
+            self.assertGreaterEqual(len(facts), 1)
+        self.assertEqual([f["object"] for f in P.parse_elicitation(cut_off)], ["Johann Sebastian Bach", "BWV 248"])
+        complete = P.parse_elicitation('[{"s": "A", "p": "p", "o": "B"}]')
+        self.assertNotIsInstance(complete, P.SalvagedFacts)
+        self.assertEqual(len(complete), 1)
+        for garbage in ("I cannot help with that.", '[{"s": "A", "p"', "[1, 2, 3"):
+            with self.assertRaises(P.ParsingError, msg=garbage):
+                P.parse_elicitation(garbage)
 
     def test_parse_elicitation_formats(self):
         mini = P.parse_elicitation('```json\n[{"s": "X", "p": "a", "o": "Y"}]\n```')
