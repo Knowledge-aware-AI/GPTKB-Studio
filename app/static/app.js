@@ -604,13 +604,14 @@ function buildTabController(tabId, root) {
   const topicInput = root.querySelector('input[name="topic"]');
   const folderSelect = root.querySelector('[data-role="folder-select"]');
   const newFolderNameInput = root.querySelector('[data-role="new-folder-name"]');
-  // A warning about the entered key (e.g. an OpenRouter key without credits),
-  // from the model list request.
-  const apiKeyWarning = root.querySelector('[data-role="api-key-warning"]');
-  function showKeyWarning(text) {
-    if (!apiKeyWarning) return;
-    apiKeyWarning.textContent = text || "";
-    apiKeyWarning.classList.toggle("hidden", !text);
+  // What the endpoint says about the entered key (OpenRouter: the credits
+  // left on it, in red if none are), from the model list request.
+  const apiKeyNote = root.querySelector('[data-role="api-key-note"]');
+  function showKeyNote(note) {
+    if (!apiKeyNote) return;
+    apiKeyNote.textContent = (note && note.text) || "";
+    apiKeyNote.classList.toggle("field-note-warning", Boolean(note && note.warning));
+    apiKeyNote.classList.toggle("hidden", !(note && note.text));
   }
   // On a site that deletes runs after a while (the public demo), the note
   // under the folder picker says so.
@@ -1294,7 +1295,7 @@ function buildTabController(tabId, root) {
     // is required, same as before.
     const usingScadsDefault = !apiKey && normalizeUrl(endpointUrl) === SCADS_ENDPOINT;
     const requestToken = ++modelsRequestToken;
-    showKeyWarning(null);
+    showKeyNote(null);
 
     if (!apiKey && !usingScadsDefault) {
       setModelPlaceholder("Enter an API key to load models");
@@ -1305,7 +1306,7 @@ function buildTabController(tabId, root) {
     try {
       const response = await postJSON("/api/models", { llm_url: endpointUrl, api_key: apiKey });
       if (requestToken !== modelsRequestToken) return;
-      showKeyWarning(response.key_warning);
+      showKeyNote(response.key_note);
       const models = response.models || [];
       if (!models.length) {
         setModelPlaceholder("No models returned by endpoint");

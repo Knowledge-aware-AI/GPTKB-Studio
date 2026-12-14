@@ -628,40 +628,69 @@ def _openrouter_models(llm_url: str, api_key: str) -> dict[str, Any]:
     return data
 
 
-OPENROUTER_NO_CREDITS_WARNING = (
-    "This OpenRouter key has no credits left{limit}: a run with it stops at its first request to a paid model. "
-    "Add credits or raise the key's limit first."
-)
+def _usd(value: float) -> str:
+    return "<$0.01" if 0 < value < 0.005 else f"${value:,.2f}"
 
 
-def _check_openrouter_key(llm_url: str, api_key: str) -> str | None:
+def _number(value: Any) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _openrouter_key_note(info: dict[str, Any]) -> dict[str, Any] | None:
+    """What the form shows under an OpenRouter key: the credits left on it,
+    in red if none are. OpenRouter tells a normal key only about its own
+    spending limit (and any budget set for it), not the account's balance."""
+    budget = info.get("effective_budget") if isinstance(info.get("effective_budget"), dict) else {}
+    remaining = _number(budget.get("remaining_usd"))
+    limit = _number(budget.get("limit_usd"))
+    reset = budget.get("reset_interval")
+    if remaining is None:  # no budget: the key's own limit
+        remaining, limit, reset = _number(info.get("limit_remaining")), _number(info.get("limit")), info.get("limit_reset")
+    resets = f", resets {reset}" if isinstance(reset, str) and reset else ""
+    if remaining is not None and remaining <= 0:
+        used_up = f" (its limit of {_usd(limit)} is used up{resets})" if limit else ""
+        return {"warning": True, "text": (
+            f"This OpenRouter key has no credits left{used_up}: a run with it stops at its first request to a "
+            "paid model. Add credits or raise the key's limit first.")}
+    if info.get("is_free_tier") is True:
+        return {"warning": True, "text": (
+            "This OpenRouter account has no purchased credits: only free models (ending in \u201c:free\u201d) "
+            "will work.")}
+    if remaining is not None:
+        of_limit = f" of its {_usd(limit)} limit{resets}" if limit else ""
+        return {"warning": False, "text": (
+            f"Credits left on this key: {_usd(remaining)}{of_limit}. A run also stops if the OpenRouter account "
+            "itself runs out.")}
+    used = _number(info.get("usage"))
+    used_text = f" Used with this key so far: {_usd(used)}." if used is not None else ""
+    return {"warning": False, "text": (
+        "This key has no spending limit of its own: it can use the whole balance of the OpenRouter account, "
+        f"which OpenRouter does not show to other sites.{used_text}")}
+
+
+def _check_openrouter_key(llm_url: str, api_key: str) -> dict[str, Any] | None:
     """OpenRouter publishes its model list without checking the key, so a
     wrong key would only fail once the run starts. Its key endpoint does
     check it: a rejection is reported right away. It also tells how much of
-    the key's spending limit is left: a used-up key gives a warning (returned)
-    for the form. Any other problem with the check (network, timeout) does
-    not block the model list."""
+    the key's spending limit is left, which the form shows (returned). Any
+    other problem with the check (network, timeout) does not block the model
+    list."""
     url = llm_url.strip().rstrip("/") + "/key"
     http_request = urllib.request.Request(url, headers={"Authorization": f"Bearer {api_key.strip()}"})
     try:
         with urllib.request.urlopen(http_request, timeout=10) as response:
-            info = json.loads(response.read(65536) or b"{}").get("data") or {}
+            info = json.loads(response.read(65536) or b"{}").get("data")
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
             raise HTTPException(status_code=401, detail="Invalid OpenRouter API key.") from exc
         return None
     except Exception:
         return None
-    remaining = info.get("limit_remaining") if isinstance(info, dict) else None
-    if isinstance(remaining, (int, float)) and not isinstance(remaining, bool) and remaining <= 0:
-        limit = info.get("limit")
-        shown = f" (its limit of ${limit:,.2f} is used up)" if isinstance(limit, (int, float)) and limit else ""
-        return OPENROUTER_NO_CREDITS_WARNING.format(limit=shown)
-    return None
+    return _openrouter_key_note(info) if isinstance(info, dict) else None
 
 
 def _list_openrouter_models(request: ModelsRequest) -> dict[str, Any]:
-    key_warning = _check_openrouter_key(request.llm_url, request.api_key)
+    key_note = _check_openrouter_key(request.llm_url, request.api_key)
     try:
         data = _openrouter_models(request.llm_url, request.api_key)
     except urllib.error.HTTPError as exc:
@@ -670,7 +699,7 @@ def _list_openrouter_models(request: ModelsRequest) -> dict[str, Any]:
         raise HTTPException(status_code=502, detail=f"Could not list models: {exc}") from exc
 
     models = sorted({str(item.get("id", "")) for item in data.get("data", []) if item.get("id")})
-    return {"models": models, **({"key_warning": key_warning} if key_warning else {})}
+    return {"models": models, **({"key_note": key_note} if key_note else {})}
 
 
 _NO_REASONING_CAPABILITY = {"toggle": None, "effort": None}

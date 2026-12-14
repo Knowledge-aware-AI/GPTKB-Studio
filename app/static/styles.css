@@ -765,7 +765,7 @@ body.resizing-panes .pane-splitter::after {
   margin: -6px 0 12px;
 }
 
-/* A problem with the entered key, e.g. an OpenRouter key without credits. */
+/* The note under the key field when the key has no credits (OpenRouter). */
 .field-note-warning {
   color: #b42318;
   background: rgba(198, 40, 40, 0.08);

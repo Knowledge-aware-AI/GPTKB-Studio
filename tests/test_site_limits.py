@@ -191,19 +191,43 @@ class OpenRouterKeyTest(SiteTestCase):
             raise OSError("network down")
         self.assertEqual(self.models(offline).json(), {"models": ["m/1"]})
 
-    def test_key_without_credits_gives_a_warning(self):
-        def key_info(data):
-            class Answer:
-                def __enter__(self): return self
-                def __exit__(self, *args): return False
-                def read(self, size=-1): return json.dumps({"data": data}).encode()
-            return lambda request, timeout: Answer()
-        used_up = self.models(key_info({"limit": 5, "limit_remaining": 0, "usage": 5})).json()
-        self.assertEqual(used_up["models"], ["m/1"])
-        self.assertIn("no credits left (its limit of $5.00 is used up)", used_up["key_warning"])
-        for data in ({"limit": None, "limit_remaining": None}, {"limit": 5, "limit_remaining": 2.5}):
-            self.assertEqual(self.models(key_info(data)).json(), {"models": ["m/1"]})
+    def key_note(self, data):
+        class Answer:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self, size=-1): return json.dumps({"data": data}).encode()
+        response = self.models(lambda request, timeout: Answer()).json()
+        self.assertEqual(response["models"], ["m/1"])
+        return response.get("key_note")
 
+    def test_credits_of_the_key_are_shown(self):
+        note = self.key_note({"limit": 5, "limit_remaining": 3.2, "limit_reset": "monthly", "usage": 1.8})
+        self.assertFalse(note["warning"])
+        self.assertIn("Credits left on this key: $3.20 of its $5.00 limit, resets monthly.", note["text"])
+
+    def test_key_without_credits_is_shown_in_red(self):
+        note = self.key_note({"limit": 5, "limit_remaining": 0, "usage": 5})
+        self.assertTrue(note["warning"])
+        self.assertIn("no credits left (its limit of $5.00 is used up)", note["text"])
+        # A budget that blocks first counts, even with a positive key limit.
+        note = self.key_note({"limit": 5, "limit_remaining": 4,
+                              "effective_budget": {"limit_usd": 10, "remaining_usd": 0, "reset_interval": None}})
+        self.assertTrue(note["warning"])
+        self.assertIn("its limit of $10.00 is used up", note["text"])
+
+    def test_key_without_a_limit_of_its_own(self):
+        note = self.key_note({"limit": None, "limit_remaining": None, "usage": 0.004})
+        self.assertFalse(note["warning"])
+        self.assertIn("no spending limit of its own", note["text"])
+        self.assertIn("Used with this key so far: <$0.01.", note["text"])
+
+    def test_free_tier_account(self):
+        note = self.key_note({"limit": None, "limit_remaining": None, "usage": 0, "is_free_tier": True})
+        self.assertTrue(note["warning"])
+        self.assertIn("only free models", note["text"])
+
+    def test_unreadable_key_info_shows_nothing(self):
+        self.assertIsNone(self.key_note("not a dict"))
 
 class RunConfigWriteTest(unittest.TestCase):
     def test_concurrent_updates_keep_the_settings(self):
