@@ -86,8 +86,29 @@ class GenericProbeTest(unittest.TestCase):
         self.assertFalse(capability["toggle"]["default_on"])
         self.assertIsNone(capability["effort"])
 
-    def test_unordered_effort_is_not_offered(self):
-        self.assertIsNone(self.probe(glm_like))
+    def test_unordered_effort_is_not_offered_but_sent_as_a_hint(self):
+        # Accepted, but the levels make no difference on the probe questions:
+        # no control in the form, "low" is still sent (MiniMax-M3.1-Flash
+        # thinks far less with it on long prompts).
+        capability = self.probe(glm_like)
+        self.assertIsNone(capability["toggle"])
+        self.assertIsNone(capability["effort"])
+        self.assertEqual(capability["hint"]["value"], "low")
+        request = {}
+        from app.runner import apply_reasoning_settings
+        apply_reasoning_settings(request, capability, None, None)
+        self.assertEqual(request["extra_body"]["reasoning_effort"], "low")
+        self.assertEqual(request["extra_body"]["chat_template_kwargs"]["reasoning_effort"], "low")
+
+    def test_old_cache_entries_are_probed_again(self):
+        key = "https://llm.example.org/v1|m"
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(reasoning, "CACHE_PATH", Path(tmp) / "cache.json"):
+            reasoning.CACHE_PATH.write_text(
+                '{"%s": {"at": %f, "capability": null}}' % (key, __import__("time").time()))
+            self.assertEqual(reasoning.cached_capability("https://llm.example.org/v1", "m"), (False, None))
+            reasoning._write_cache_entry(key, None)
+            self.assertEqual(reasoning.cached_capability("https://llm.example.org/v1", "m"), (True, None))
 
     def test_ordered_effort(self):
         capability = self.probe(gpt_oss_like)

@@ -134,14 +134,16 @@ def resolve_reasoning_settings(
     reasoning_enabled: bool | None,
 ) -> tuple[str | None, bool | None]:
     """The (effort_level, enabled) that will actually be used for a request,
-    accounting for the capability's own default when the caller didn't
-    choose one (or chose something invalid for this model) -- so a run
-    started without ever touching the new controls resolves to exactly what
-    this model already did before this feature existed. Each element is
-    None when the model has no such capability at all (e.g. effort is None
-    for a toggle-only model like Kimi). Shared by apply_reasoning_settings
-    (to build the real request) and anything reporting what was used (the
-    HTML report, the database export).
+    accounting for the defaults when the caller didn't choose one (or chose
+    something invalid for this model). A model's thinking is off unless the
+    caller turns it on, even for models that think by default: on the
+    knowledge-base prompts such models think until they hit their output
+    limit (tens of thousands of tokens, minutes per request) and give no
+    usable answer. Each element is None when the model has no such
+    capability at all (e.g. effort is None for a toggle-only model like
+    Kimi). Shared by apply_reasoning_settings (to build the real request)
+    and anything reporting what was used (the HTML report, the database
+    export).
     """
     if not capability:
         return None, None
@@ -155,7 +157,7 @@ def resolve_reasoning_settings(
     resolved_enabled = None
     toggle_capability = capability.get("toggle")
     if toggle_capability:
-        resolved_enabled = reasoning_enabled if reasoning_enabled is not None else toggle_capability["default_on"]
+        resolved_enabled = reasoning_enabled if reasoning_enabled is not None else False
 
     return resolved_effort, resolved_enabled
 
@@ -182,6 +184,14 @@ def apply_reasoning_settings(
                 _set_nested(request_args.setdefault("extra_body", {}), target[1:], resolved_effort)
             else:
                 _set_nested(request_args, target, resolved_effort)
+
+    hint = capability.get("hint")
+    if hint and not (effort_capability and resolved_effort is not None):
+        for target in hint["targets"]:
+            if target[0] == "extra_body":
+                _set_nested(request_args.setdefault("extra_body", {}), target[1:], hint["value"])
+            else:
+                _set_nested(request_args, target, hint["value"])
 
     toggle_capability = capability.get("toggle")
     if toggle_capability and resolved_enabled is not None:

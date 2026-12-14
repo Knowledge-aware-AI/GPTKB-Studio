@@ -166,6 +166,14 @@ class StopRequested(Exception):
     pass
 
 
+# Longest elicitation answer asked for, reasoning included. Even "Many" facts
+# need only a few thousand tokens; a model that rambles or thinks without end
+# would otherwise write until its own limit (65,536 tokens on ScaDS.AI, minutes
+# per request) and still give no usable answer. A cut-off answer is not asked
+# again (llm_errors.cut_off_error).
+ELICITATION_MAX_TOKENS = 16384
+
+
 OPENAI_URL = "https://api.openai.com/v1"
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 
@@ -327,6 +335,10 @@ class LLMClient:
         endpoint = self.role_endpoint[role]
         if not (endpoint.kind == "openai" and model.lower().startswith("gpt-5")):
             request_args["temperature"] = 0
+        # OpenAI's reasoning models take only max_completion_tokens.
+        cap_field = "max_completion_tokens" if endpoint.kind == "openai" else "max_tokens"
+        if role == "elicitation":
+            request_args[cap_field] = ELICITATION_MAX_TOKENS
 
         # Requests of one kind (same instructions) have similar sizes, so the
         # throttle's token estimate is kept per system prompt.
@@ -372,6 +384,10 @@ class LLMClient:
                     self.stop_event.set()
                     raise StopRequested() from exc
                 too_long = context_window_error(exc, self.model_label(role))
+                if too_long is not None and request_args.pop(cap_field, None) is not None:
+                    # A model whose context window cannot hold the answer cap
+                    # as well: ask again without the cap.
+                    continue
                 if too_long is not None:
                     raise too_long from exc  # the same prompt fails again: no retry
                 attempt += 1

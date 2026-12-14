@@ -125,3 +125,64 @@ class UnusableKeyTest(unittest.TestCase):
         with self.assertRaises(StopRequested):
             llm.chat("ner", "system", "user")
         self.assertEqual(len(calls), 1)  # nothing more is sent
+
+
+class RequestShapeTest(unittest.TestCase):
+    def client(self, url, answers):
+        """An LLMClient whose endpoint answers with `answers` in turn (exceptions are raised)."""
+        config = DisambigConfig(llm_url=url, api_key="k", model="m", topic="t", seed_entity="s")
+        llm = LLMClient(config, threading.Event(), lambda message, level="info": None)
+        llm.capabilities = {role: None for role in llm.capabilities}
+        sent = []
+
+        def create(**kwargs):
+            sent.append(kwargs)
+            answer = answers.pop(0)
+            if isinstance(answer, Exception):
+                raise answer
+            return answer
+
+        class Raw:
+            def __init__(self, response): self.response, self.headers = response, {}
+            def parse(self): return self.response
+
+        for endpoint in llm.endpoints.values():
+            endpoint.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+                with_raw_response=SimpleNamespace(create=lambda **kw: Raw(create(**kw))))))
+        return llm, sent
+
+    @staticmethod
+    def answer(text="[]"):
+        return SimpleNamespace(choices=[SimpleNamespace(finish_reason="stop", message=SimpleNamespace(content=text))],
+                               usage=None)
+
+    def test_elicitation_answers_are_capped(self):
+        llm, sent = self.client("https://openrouter.ai/api/v1", [self.answer(), self.answer()])
+        llm.chat("elicitation", "", "facts")
+        llm.chat("ner", "system", "user")
+        self.assertEqual(sent[0]["max_tokens"], 16384)
+        self.assertNotIn("max_tokens", sent[1])  # NER/NED answers are short anyway
+
+    def test_openai_takes_max_completion_tokens(self):
+        llm, sent = self.client("https://api.openai.com/v1", [self.answer()])
+        llm.chat("elicitation", "", "facts")
+        self.assertEqual(sent[0]["max_completion_tokens"], 16384)
+        self.assertNotIn("max_tokens", sent[0])
+
+    def test_small_context_window_asks_again_without_the_cap(self):
+        too_small = status_error(400, "This model's maximum context length is 8192 tokens. "
+                                      "However, you requested 16500 tokens.")
+        llm, sent = self.client("https://openrouter.ai/api/v1", [too_small, self.answer("[1]")])
+        self.assertEqual(llm.chat("elicitation", "", "facts"), "[1]")
+        self.assertEqual(len(sent), 2)
+        self.assertNotIn("max_tokens", sent[1])
+
+
+class ThinkingDefaultTest(unittest.TestCase):
+    def test_thinking_is_off_unless_turned_on(self):
+        from app.runner import resolve_reasoning_settings
+        thinks_by_default = {"toggle": {"default_on": True, "on_value": True, "off_value": False,
+                                        "target": ["extra_body", "chat_template_kwargs", "enable_thinking"]},
+                             "effort": None}
+        self.assertEqual(resolve_reasoning_settings(thinks_by_default, None, None), (None, False))
+        self.assertEqual(resolve_reasoning_settings(thinks_by_default, None, True), (None, True))

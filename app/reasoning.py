@@ -17,9 +17,14 @@ probed with a few tiny requests and cached per endpoint and model:
 OpenRouter is not probed: its model list reports reasoning support
 reliably (see server.py).
 
-A capability is {"toggle": {...} | None, "effort": {...} | None}, in the
-shape apply_reasoning_settings (runner.py) writes into requests; None means
-no controls. Results are kept for CACHE_TTL_SECONDS in a JSON file shared by
+A capability is {"toggle": {...} | None, "effort": {...} | None} and
+optionally "hint", in the shape apply_reasoning_settings (runner.py) writes
+into requests; None means no controls. A hint is an effort level ("low")
+sent without being offered in the form: for models that reason by default
+and accept the effort setting, but whose levels make no measurable
+difference on the short probe questions. Some (e.g. MiniMax-M3.1-Flash) still
+think far less with it on long prompts, where they otherwise think without
+end. Results are kept for CACHE_TTL_SECONDS in a JSON file shared by
 the server and the run processes. Probes that fail for a transient reason
 (network, authentication, rate limit) are not cached.
 """
@@ -42,6 +47,8 @@ from app import endpoints
 ROOT = Path(__file__).resolve().parent.parent
 CACHE_PATH = Path(os.environ.get("MINIGPTKB_RUNS_DIR") or ROOT / "runs") / "_reasoning_capabilities.json"
 CACHE_TTL_SECONDS = 24 * 3600
+# Entries of an older version of the probe are probed again.
+CACHE_VERSION = 2
 
 OPENAI_URL = "https://api.openai.com/v1"
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
@@ -93,7 +100,7 @@ def _read_cache() -> dict[str, Any]:
 def _write_cache_entry(key: str, capability: dict[str, Any] | None) -> None:
     with _lock:
         cache = _read_cache()
-        cache[key] = {"at": time.time(), "capability": capability}
+        cache[key] = {"at": time.time(), "v": CACHE_VERSION, "capability": capability}
         try:
             CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
             tmp = CACHE_PATH.with_name(CACHE_PATH.name + f".{os.getpid()}.tmp")
@@ -106,7 +113,7 @@ def _write_cache_entry(key: str, capability: dict[str, Any] | None) -> None:
 def cached_capability(llm_url: str, model: str) -> tuple[bool, dict[str, Any] | None]:
     """(found, capability) from the cache, if fresh."""
     entry = _read_cache().get(f"{normalize_url(llm_url)}|{model.strip()}")
-    if entry and time.time() - entry.get("at", 0) < CACHE_TTL_SECONDS:
+    if entry and entry.get("v") == CACHE_VERSION and time.time() - entry.get("at", 0) < CACHE_TTL_SECONDS:
         return True, entry.get("capability")
     return False, None
 
@@ -230,17 +237,20 @@ def _probe_generic(client: OpenAI, model: str) -> dict[str, Any] | None:
             toggle = {"default_on": reasons_by_default, "on_value": on_value, "off_value": off_value, "target": list(target)}
             break
 
-    effort = None
+    effort = hint = None
     if reasons_by_default:
-        effort = _probe_effort(client, model)
+        effort, accepted = _probe_effort(client, model)
+        if not effort and accepted:
+            hint = {"value": DEFAULT_EFFORT, "targets": [list(t) for t in EFFORT_TARGETS]}
 
-    if not toggle and not effort:
+    if not toggle and not effort and not hint:
         return None
-    return {"toggle": toggle, "effort": effort}
+    return {"toggle": toggle, "effort": effort, **({"hint": hint} if hint else {})}
 
 
-def _probe_effort(client: OpenAI, model: str) -> dict[str, Any] | None:
-    """Offer effort levels only if they really order the amount of reasoning."""
+def _probe_effort(client: OpenAI, model: str) -> tuple[dict[str, Any] | None, bool]:
+    """(effort levels to offer, whether the model accepts the setting). Levels
+    are offered only if they really order the amount of reasoning."""
     def ask(level_prompt: tuple[str, str]) -> int | None:
         level, prompt = level_prompt
         return _ask(client, model, {"reasoning_effort": level, "chat_template_kwargs": {"reasoning_effort": level}}, prompt)
@@ -249,12 +259,12 @@ def _probe_effort(client: OpenAI, model: str) -> dict[str, Any] | None:
     with ThreadPoolExecutor(max_workers=6) as pool:
         lengths = list(pool.map(ask, jobs))
     if any(length is None for length in lengths):
-        return None
+        return None, False
     totals = {level: 0 for level in EFFORT_LEVELS}
     for (level, _), length in zip(jobs, lengths):
         totals[level] += length
     low, medium, high = totals["low"], totals["medium"], totals["high"]
     ordered = high >= 1.8 * max(low, 1) and 0.7 * low <= medium <= 1.3 * high
     if not ordered:
-        return None
-    return {"levels": list(EFFORT_LEVELS), "default": DEFAULT_EFFORT, "targets": [list(t) for t in EFFORT_TARGETS]}
+        return None, True
+    return {"levels": list(EFFORT_LEVELS), "default": DEFAULT_EFFORT, "targets": [list(t) for t in EFFORT_TARGETS]}, True

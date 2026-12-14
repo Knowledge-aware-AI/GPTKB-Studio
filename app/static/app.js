@@ -1345,7 +1345,9 @@ function buildTabController(tabId, root) {
 
     reasoningToggleField.classList.toggle("hidden", !toggle);
     if (toggle) {
-      reasoningToggleInput.checked = !!toggle.default_on;
+      // Off unless turned on, also for models that think by default: on the
+      // knowledge-base prompts they think without end (see runner.py).
+      reasoningToggleInput.checked = false;
       reasoningToggleLabel.textContent = reasoningToggleInput.checked ? "Enabled" : "Disabled";
     }
 
