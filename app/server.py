@@ -121,6 +121,10 @@ if "MINIGPTKB_PRESET_ENDPOINTS_ONLY" in os.environ:
         "remove the variable (set MINIGPTKB_ALLOW_CUSTOM_ENDPOINTS=1 to allow custom endpoints)."
     )
 ALLOW_CUSTOM_ENDPOINTS = env_flag("MINIGPTKB_ALLOW_CUSTOM_ENDPOINTS")
+# Models a site does not offer (comma-separated ids), e.g. ones that give
+# unusable answers: left out of the model lists, and runs naming them are
+# refused.
+HIDDEN_MODELS = frozenset(m.strip() for m in os.environ.get("MINIGPTKB_HIDDEN_MODELS", "").split(",") if m.strip())
 # A public instance deletes runs this many days after they were started
 # (unset: runs are kept). Runs in read-only (locked) folders, e.g. the demo's
 # showcase, are never deleted; neither are active runs.
@@ -601,7 +605,7 @@ def list_models(request: ModelsRequest, http_request: Request) -> dict[str, Any]
         # HTTP client (app/endpoints.py), so only the known APIs' own messages get here.
         raise HTTPException(status_code=502, detail=f"Could not list models: {exc}") from exc
 
-    models = sorted({model.id for model in response.data if getattr(model, "id", None)})
+    models = sorted({model.id for model in response.data if getattr(model, "id", None)} - HIDDEN_MODELS)
     if request.llm_url.strip().rstrip("/").lower() == SCADS_ENDPOINT:
         models = _scads_chat_models(models, api_key)
     return {"models": models}
@@ -739,7 +743,7 @@ def _list_openrouter_models(request: ModelsRequest) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Could not list models: {exc}") from exc
 
-    models = sorted({str(item.get("id", "")) for item in data.get("data", []) if item.get("id")})
+    models = sorted({str(item.get("id", "")) for item in data.get("data", []) if item.get("id")} - HIDDEN_MODELS)
     return {"models": models, **({"key_note": key_note} if key_note else {})}
 
 
@@ -1379,8 +1383,11 @@ def _count_shared_key_start(client: str | None) -> None:
 
 
 def _check_form_options(request: RunRequest, resume: bool = False) -> None:
-    """On a public instance (FORM_OPTIONS_ONLY), refuses settings the form
-    cannot produce."""
+    """Refuses models this site does not offer (HIDDEN_MODELS) and, on a
+    public instance (FORM_OPTIONS_ONLY), settings the form cannot produce."""
+    hidden = HIDDEN_MODELS & {request.model.strip(), request.ner_model.strip(), request.ned_model.strip()}
+    if hidden:
+        raise HTTPException(status_code=400, detail=f"The model {sorted(hidden)[0]} is not offered on this site.")
     if not FORM_OPTIONS_ONLY:
         return
     if (not request.pacing or (not resume and request.pipeline != CURRENT_PIPELINE)
@@ -2163,12 +2170,27 @@ def stop_run(run_id: str) -> dict[str, str]:
     return {"status": "stopped"}
 
 
+def _final_counts(ctrl: RunController) -> dict[str, Any]:
+    """The counts the page shows for a run that was just stopped: from its
+    database (written up to the stop), else from its last live status. A
+    status without counts would show zeros."""
+    if ctrl.run_dir is not None and _pipeline_of(_read_json(ctrl.run_dir / "runConfig.json")) != CLASSIC_PIPELINE:
+        counts = progress_counts(ctrl.run_dir / "knowledgeBase.db")
+        if counts:
+            return dict(counts)
+    with ctrl.lock:
+        for event in reversed(ctrl._transient_events):
+            if event.get("type") == "status" and "processed" in event:
+                return {key: value for key, value in event.items() if key not in ("id", "created_at", "type", "status")}
+    return {}
+
+
 def _stop_controller(ctrl: RunController, message: str = "Run process killed.", reason: str = "stopped_by_user") -> None:
     ctrl.stop_event.set()
     ctrl.pause_event.clear()
     ctrl.status = "stopped"
     killed = _terminate_active_process(ctrl, reason)
-    ctrl.emit({"type": "status", "status": "stopped"})
+    ctrl.emit({**_final_counts(ctrl), "type": "status", "status": "stopped"})
     ctrl.emit({
         "type": "log",
         "level": "warning",

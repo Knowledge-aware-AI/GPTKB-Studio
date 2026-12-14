@@ -234,7 +234,9 @@ def _first_json_value(text: str) -> Any:
 
 
 class SalvagedFacts(list):
-    """The complete facts of an answer that broke off in the middle of its list."""
+    """The complete facts of an answer that broke off in the middle of its
+    list. Kept only when the endpoint ended the answer early (e.g. Qwen3.8-27B
+    on ScaDS.AI); one that ran into the length limit is not (see the runner)."""
 
 
 def _salvage_list(text: str) -> SalvagedFacts | None:

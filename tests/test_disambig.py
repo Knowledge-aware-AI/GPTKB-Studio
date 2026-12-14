@@ -447,7 +447,17 @@ class RunnerTest(unittest.TestCase):
         self.assertGreater(db.execute("SELECT COUNT(*) FROM triples").fetchone()[0], 0)
         self.assertEqual(db.execute("SELECT status FROM entities WHERE id = 'E0'").fetchone()[0], "explored")
         warnings = [e["message"] for e in events if e["type"] == "log" and e.get("level") == "warning"]
-        self.assertTrue(any("broke off in the middle; keeping its" in m for m in warnings))
+        self.assertTrue(any(re.search(r"broke off in the middle; keeping its \d+ distinct complete facts", m)
+                            for m in warnings))
+
+    def test_list_that_runs_into_the_length_limit_is_not_kept(self):
+        def looping(user, fake):
+            full = fake("elicitation", "", user)
+            raise ContextWindowExceeded("cut off at the length limit", text=full[: full.rindex("}") - 3])
+        db, events, calls = self.run_with_elicitation(looping)
+        self.assertEqual(len(calls), 1)  # given up at once, as for any cut-off answer
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM triples").fetchone()[0], 0)
+        self.assertEqual(db.execute("SELECT stage FROM failures").fetchall(), [("context_window",)])
 
     def test_cut_off_answer_that_parses_is_kept(self):
         def cut_off(user, fake):

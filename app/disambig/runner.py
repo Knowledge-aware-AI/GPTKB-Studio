@@ -1030,10 +1030,13 @@ class DisambiguatedKBCRunner:
         for entity, output, error in self._fan_out("elicitation", entities, build):
             if isinstance(error, ContextWindowExceeded) and error.text:
                 # A cut-off answer is usually unparsable, but a model may have
-                # finished the JSON and gone on talking: keep what parses.
+                # finished the JSON and gone on talking: keep what parses. A
+                # list that runs into the length limit itself is not kept:
+                # an answer that long means the model got stuck in a loop
+                # (repeating facts, then inventing variations of them).
                 try:
-                    facts = P.parse_elicitation(error.text)
-                    output, error = error.text, None
+                    if not isinstance(P.parse_elicitation(error.text), P.SalvagedFacts):
+                        output, error = error.text, None
                 except Exception:
                     pass
             try:
@@ -1069,8 +1072,11 @@ class DisambiguatedKBCRunner:
                 self.db.commit()
                 continue
             if isinstance(facts, P.SalvagedFacts):
+                distinct = len({(f["subject"], f["predicate"], f["object"]) for f in facts})
+                repeats = f" ({len(facts)} with repeats)" if distinct != len(facts) else ""
                 self._log(
-                    f"The answer for {entity['label']} broke off in the middle; keeping its {len(facts)} complete facts.",
+                    f"The answer for {entity['label']} broke off in the middle; keeping its {distinct} distinct "
+                    f"complete facts{repeats}.",
                     "warning",
                 )
             count = self._commit_new_triples(entity, facts)

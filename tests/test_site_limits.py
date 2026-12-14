@@ -429,3 +429,23 @@ class ScadsChatModelsTest(SiteTestCase):
         def offline(request, timeout):
             raise OSError("network down")
         self.assertEqual(self.models(offline), self.LISTED)
+
+
+class HiddenModelsTest(SiteTestCase):
+    def test_hidden_models_are_not_listed_and_runs_with_them_are_refused(self):
+        class FakeOpenAI:
+            def __init__(self, **kwargs):
+                self.models = self
+
+            def list(self):
+                return type("Page", (), {"data": [type("M", (), {"id": m})() for m in ("a/good", "b/looping")]})()
+
+        with mock.patch.object(server, "HIDDEN_MODELS", frozenset({"b/looping"})), \
+                mock.patch.object(server, "OpenAI", FakeOpenAI), \
+                mock.patch.object(server, "_scads_chat_models", lambda models, key: models):
+            listed = self.client.post("/api/models", json={"llm_url": "https://llm.scads.ai/v1", "api_key": ""})
+            self.assertEqual(listed.json()["models"], ["a/good"])
+            for field in ("model", "ner_model", "ned_model"):
+                refused = self.start({**SHARED_KEY_RUN, "model": "a/good", field: "b/looping"}, expected=400)
+                self.assertIn("not offered on this site", refused["detail"])
+            self.start({**SHARED_KEY_RUN, "model": "a/good"})
