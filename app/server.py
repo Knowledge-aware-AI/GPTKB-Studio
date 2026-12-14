@@ -628,25 +628,40 @@ def _openrouter_models(llm_url: str, api_key: str) -> dict[str, Any]:
     return data
 
 
-def _check_openrouter_key(llm_url: str, api_key: str) -> None:
+OPENROUTER_NO_CREDITS_WARNING = (
+    "This OpenRouter key has no credits left{limit}: a run with it stops at its first request to a paid model. "
+    "Add credits or raise the key's limit first."
+)
+
+
+def _check_openrouter_key(llm_url: str, api_key: str) -> str | None:
     """OpenRouter publishes its model list without checking the key, so a
     wrong key would only fail once the run starts. Its key endpoint does
-    check it: a rejection is reported right away. Any other problem with the
-    check (network, timeout) does not block the model list."""
+    check it: a rejection is reported right away. It also tells how much of
+    the key's spending limit is left: a used-up key gives a warning (returned)
+    for the form. Any other problem with the check (network, timeout) does
+    not block the model list."""
     url = llm_url.strip().rstrip("/") + "/key"
     http_request = urllib.request.Request(url, headers={"Authorization": f"Bearer {api_key.strip()}"})
     try:
-        with urllib.request.urlopen(http_request, timeout=10):
-            return
+        with urllib.request.urlopen(http_request, timeout=10) as response:
+            info = json.loads(response.read(65536) or b"{}").get("data") or {}
     except urllib.error.HTTPError as exc:
         if exc.code in (401, 403):
             raise HTTPException(status_code=401, detail="Invalid OpenRouter API key.") from exc
+        return None
     except Exception:
-        return
+        return None
+    remaining = info.get("limit_remaining") if isinstance(info, dict) else None
+    if isinstance(remaining, (int, float)) and not isinstance(remaining, bool) and remaining <= 0:
+        limit = info.get("limit")
+        shown = f" (its limit of ${limit:,.2f} is used up)" if isinstance(limit, (int, float)) and limit else ""
+        return OPENROUTER_NO_CREDITS_WARNING.format(limit=shown)
+    return None
 
 
 def _list_openrouter_models(request: ModelsRequest) -> dict[str, Any]:
-    _check_openrouter_key(request.llm_url, request.api_key)
+    key_warning = _check_openrouter_key(request.llm_url, request.api_key)
     try:
         data = _openrouter_models(request.llm_url, request.api_key)
     except urllib.error.HTTPError as exc:
@@ -655,7 +670,7 @@ def _list_openrouter_models(request: ModelsRequest) -> dict[str, Any]:
         raise HTTPException(status_code=502, detail=f"Could not list models: {exc}") from exc
 
     models = sorted({str(item.get("id", "")) for item in data.get("data", []) if item.get("id")})
-    return {"models": models}
+    return {"models": models, **({"key_warning": key_warning} if key_warning else {})}
 
 
 _NO_REASONING_CAPABILITY = {"toggle": None, "effort": None}

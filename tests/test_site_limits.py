@@ -191,6 +191,19 @@ class OpenRouterKeyTest(SiteTestCase):
             raise OSError("network down")
         self.assertEqual(self.models(offline).json(), {"models": ["m/1"]})
 
+    def test_key_without_credits_gives_a_warning(self):
+        def key_info(data):
+            class Answer:
+                def __enter__(self): return self
+                def __exit__(self, *args): return False
+                def read(self, size=-1): return json.dumps({"data": data}).encode()
+            return lambda request, timeout: Answer()
+        used_up = self.models(key_info({"limit": 5, "limit_remaining": 0, "usage": 5})).json()
+        self.assertEqual(used_up["models"], ["m/1"])
+        self.assertIn("no credits left (its limit of $5.00 is used up)", used_up["key_warning"])
+        for data in ({"limit": None, "limit_remaining": None}, {"limit": 5, "limit_remaining": 2.5}):
+            self.assertEqual(self.models(key_info(data)).json(), {"models": ["m/1"]})
+
 
 class RunConfigWriteTest(unittest.TestCase):
     def test_concurrent_updates_keep_the_settings(self):

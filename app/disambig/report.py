@@ -588,6 +588,8 @@ class ReportWriter:
             "stopped_by_user": "Waiting to be explored: the run was stopped by hand",
             "interrupted": "Waiting to be explored: the run was interrupted, e.g. by a server restart",
             "crashed": "Waiting to be explored: the run ended with an error",
+            "no_credits": "Waiting to be explored: the run was stopped because the API key had no credits left",
+            "key_rejected": "Waiting to be explored: the run was stopped because the endpoint rejected the API key",
         }.get(reason)
 
     _FAILURE_REASONS = {

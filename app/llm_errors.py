@@ -60,3 +60,42 @@ def cut_off_error(response: Any, model: str) -> ContextWindowExceeded | None:
         f"the answer of {model} was cut off: it reached the model's context window or output limit{sizes}",
         getattr(getattr(choices[0], "message", None), "content", None) or "",
     )
+
+
+# Answers that mean the key cannot be used at all, for any request: retrying,
+# or moving on to the next item, would only fail again (slowly, with retries).
+# OpenRouter: 402 when the account or key has no credits left, 403 with
+# "key limit" when the key's own spending limit is used up. OpenAI: 429 with
+# code insufficient_quota when the account's budget is used up. Any: 401 for a
+# rejected key.
+NO_CREDIT_PHRASES = ("insufficient_quota", "insufficient credits", "key limit", "credit limit", "out of credits")
+
+
+class EndpointUnusable(Exception):
+    """The endpoint refuses the key: the run stops and can be resumed once
+    the key works again. `reason` is "no_credits" or "key_rejected"."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
+def endpoint_unusable_error(exc: Exception, provider: str) -> EndpointUnusable | None:
+    """The EndpointUnusable for a failed request, if the key cannot be used."""
+    status = getattr(exc, "status_code", None)
+    text = str(exc)
+    lower = text.lower()
+    said = f" ({provider} said: {text[:200]})"
+    if status == 402 or (status in (403, 429) and any(phrase in lower for phrase in NO_CREDIT_PHRASES)):
+        return EndpointUnusable(
+            "no_credits",
+            f"The {provider} API key has no credits left{said}. The run was stopped: add credits (or raise "
+            f"the key's limit), then resume it.",
+        )
+    if status == 401:
+        return EndpointUnusable(
+            "key_rejected",
+            f"{provider} rejected the API key{said}. The run was stopped: check the key, then resume the run "
+            f"with a valid one.",
+        )
+    return None

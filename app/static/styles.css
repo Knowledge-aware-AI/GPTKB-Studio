@@ -765,6 +765,13 @@ body.resizing-panes .pane-splitter::after {
   margin: -6px 0 12px;
 }
 
+/* A problem with the entered key, e.g. an OpenRouter key without credits. */
+.field-note-warning {
+  color: #b42318;
+  background: rgba(198, 40, 40, 0.08);
+  border-left-color: #c62828;
+}
+
 /* The shared-key time limit, on sites that have one. */
 .free-key-runtime {
   margin-top: 4px;

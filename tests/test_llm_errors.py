@@ -4,13 +4,21 @@ from __future__ import annotations
 
 import io
 import tempfile
+import threading
 import unittest
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 
 from app import server
-from app.llm_errors import ContextWindowExceeded, context_window_error, cut_off_error
+from app.disambig.runner import DisambigConfig, LLMClient, StopRequested
+from app.llm_errors import (
+    ContextWindowExceeded,
+    EndpointUnusable,
+    context_window_error,
+    cut_off_error,
+    endpoint_unusable_error,
+)
 
 
 class BadRequest(Exception):
@@ -65,3 +73,55 @@ class ZipTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def status_error(status, message):
+    error = Exception(message)
+    error.status_code = status
+    return error
+
+
+class UnusableKeyTest(unittest.TestCase):
+    def test_no_credits_and_rejected_keys_are_recognized(self):
+        for status, message, reason in (
+            (402, "Error code: 402 - {'error': {'message': 'Insufficient credits. Add more using https://openrouter.ai/settings/credits'}}", "no_credits"),
+            (403, "Error code: 403 - {'error': {'message': 'Key limit exceeded (total limit)'}}", "no_credits"),
+            (429, "Error code: 429 - {'error': {'code': 'insufficient_quota', 'message': 'You exceeded your current quota'}}", "no_credits"),
+            (401, "Error code: 401 - {'error': {'message': 'Incorrect API key provided'}}", "key_rejected"),
+        ):
+            error = endpoint_unusable_error(status_error(status, message), "OpenRouter")
+            self.assertIsInstance(error, EndpointUnusable, message)
+            self.assertEqual(error.reason, reason)
+            self.assertIn("resume", str(error))
+
+    def test_other_failures_are_not(self):
+        for status, message in (
+            (429, "Rate limit exceeded: 20 requests per minute"),
+            (403, "Input flagged by moderation"),
+            (500, "Internal server error"),
+            (None, "Connection reset by peer"),
+        ):
+            self.assertIsNone(endpoint_unusable_error(status_error(status, message), "OpenRouter"), message)
+
+    def test_chat_stops_the_run_at_the_first_refusal(self):
+        config = DisambigConfig(llm_url="https://openrouter.ai/api/v1", api_key="sk-or-x", model="m/1",
+                                topic="t", seed_entity="s")
+        stop = threading.Event()
+        llm = LLMClient(config, stop, lambda message, level="info": None)
+        calls = []
+
+        def create(**kwargs):
+            calls.append(kwargs)
+            raise status_error(402, "Error code: 402 - Insufficient credits")
+
+        for endpoint in llm.endpoints.values():
+            endpoint.client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+                with_raw_response=SimpleNamespace(create=create))))
+        with self.assertRaises(StopRequested):
+            llm.chat("elicitation", "", "facts about s")
+        self.assertEqual(len(calls), 1)  # no retries
+        self.assertEqual(llm.unusable.reason, "no_credits")
+        self.assertTrue(stop.is_set())
+        with self.assertRaises(StopRequested):
+            llm.chat("ner", "system", "user")
+        self.assertEqual(len(calls), 1)  # nothing more is sent

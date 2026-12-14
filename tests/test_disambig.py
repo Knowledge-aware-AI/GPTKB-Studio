@@ -20,8 +20,8 @@ import numpy as np
 
 from app.disambig import prompts as P
 from app.disambig.embeddings import EMBEDDING_DIM, EmbeddingClient, VectorIndex, cluster_labels
-from app.disambig.runner import DisambigConfig, DisambiguatedKBCRunner, LLMClient
-from app.llm_errors import ContextWindowExceeded
+from app.disambig.runner import DisambigConfig, DisambiguatedKBCRunner, LLMClient, StopRequested
+from app.llm_errors import ContextWindowExceeded, EndpointUnusable
 
 # No real model endpoint is ever called: reasoning-capability probing
 # (app/reasoning.py, tested in test_reasoning.py) is switched off here.
@@ -401,6 +401,42 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(db.execute("SELECT stage FROM failures").fetchall(), [("context_window",)])
         logs = [e["message"] for e in events if e["type"] == "log"]
         self.assertTrue(any("larger context window" in m for m in logs))
+
+    def test_key_without_credits_stops_the_run_resumable(self):
+        fake = FakeLLM()
+
+        def chat(self, role, system, user, max_retries=5):
+            if role == "elicitation":  # what LLMClient.chat does on a 402
+                self.unusable = EndpointUnusable("no_credits", "The OpenRouter API key has no credits left (...).")
+                self.stop_event.set()
+                raise StopRequested()
+            return fake(role, system, user)
+
+        tmp = Path(tempfile.mkdtemp())
+        run_dir = tmp / "run"
+        run_dir.mkdir()
+        (run_dir / "runConfig.json").write_text("{}")
+        config = DisambigConfig(llm_url="http://fake/v1", api_key="x", model="fake", topic="French cinema",
+                                seed_entity="Mathieu Amalric")
+        events = []
+        originals = (LLMClient.chat, EmbeddingClient._request)
+        LLMClient.chat = chat
+        EmbeddingClient._request = lambda self, texts, max_retries=6: fake_embeddings(texts)
+        try:
+            DisambiguatedKBCRunner(config, run_dir, events.append, threading.Event(), threading.Event()).run()
+        finally:
+            LLMClient.chat, EmbeddingClient._request = originals
+        db = sqlite3.connect(run_dir / "knowledgeBase.db")
+        self.assertEqual(db.execute("SELECT value FROM meta WHERE key = 'end_reason'").fetchone()[0], "no_credits")
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM failures").fetchone()[0], 0)
+        self.assertEqual(db.execute("SELECT status FROM entities WHERE id = 'E0'").fetchone()[0], "unexplored")
+        errors = [e["message"] for e in events if e["type"] == "log" and e.get("level") == "error"]
+        self.assertTrue(any("no credits left" in m for m in errors))
+        statuses = [e for e in events if e["type"] == "status"]
+        self.assertEqual(statuses[-1]["status"], "stopped")
+        # The seed's page says why it was not explored.
+        self.assertTrue(any("API key had no credits left" in page.read_text()
+                            for page in (run_dir / "html").rglob("*.html")))
 
     def test_cut_off_answer_that_parses_is_kept(self):
         def cut_off(user, fake):

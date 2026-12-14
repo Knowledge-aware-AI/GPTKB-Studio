@@ -55,7 +55,13 @@ from app.runner import (
 )
 from app import endpoints, reasoning
 from app.heartbeat import Heartbeat
-from app.llm_errors import ContextWindowExceeded, context_window_error, cut_off_error
+from app.llm_errors import (
+    ContextWindowExceeded,
+    EndpointUnusable,
+    context_window_error,
+    cut_off_error,
+    endpoint_unusable_error,
+)
 from app.redact import redactor
 from app.disambig import prompts as P
 from app.disambig import store as S
@@ -191,6 +197,10 @@ class Endpoint:
         return "other"
 
     @property
+    def provider(self) -> str:
+        return {"openai": "OpenAI", "openrouter": "OpenRouter", "scads": "ScaDS.AI"}.get(self.kind, self.host)
+
+    @property
     def host(self) -> str:
         return self.url.split("//", 1)[-1].split("/", 1)[0]
 
@@ -215,6 +225,10 @@ class LLMClient:
         self.stop_event = stop_event
         self.log = log
         self.heartbeat = heartbeat
+        # Set when an endpoint refuses the key (no credits, rejected key):
+        # every further request of the run is then skipped.
+        self.unusable: EndpointUnusable | None = None
+        self.unusable_lock = threading.Lock()
         self.endpoints: dict[str, Endpoint] = {}
         self.role_endpoint: dict[str, Endpoint] = {}
         for role in ROLES:
@@ -323,6 +337,8 @@ class LLMClient:
 
         attempt = 0
         while True:
+            if self.unusable is not None:
+                raise StopRequested()
             if not self.rate_limiter.acquire(self.stop_event):
                 raise StopRequested()
             reservation = self.throttle.acquire(throttle_key, estimate, self.stop_event.is_set, ROLE_NAMES[role])
@@ -344,6 +360,16 @@ class LLMClient:
                 if isinstance(exc, RateLimitError) and getattr(exc, "response", None) is not None:
                     self.throttle.record(throttle_key, task, None, None, exc.response.headers)
                 if self.stop_event.is_set():
+                    raise StopRequested() from exc
+                unusable = endpoint_unusable_error(exc, endpoint.provider)
+                if unusable is not None:
+                    # Every request with this key fails the same way: stop
+                    # the whole run (its other requests too) instead of
+                    # failing item after item. The run says why when it ends.
+                    with self.unusable_lock:
+                        if self.unusable is None:
+                            self.unusable = unusable
+                    self.stop_event.set()
                     raise StopRequested() from exc
                 too_long = context_window_error(exc, self.model_label(role))
                 if too_long is not None:
@@ -583,6 +609,9 @@ class DisambiguatedKBCRunner:
             pass
         finally:
             self._heartbeat_stop.set()
+            if self.llm is not None and self.llm.unusable is not None:
+                self.end_reason = self.llm.unusable.reason
+                self._log(str(self.llm.unusable), "error")
             if self.stop_event.is_set():
                 final_status = "stopped"
             try:
