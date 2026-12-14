@@ -378,3 +378,54 @@ class StaticPagesTest(SiteTestCase):
         home = self.client.get("/").text
         self.assertIn("arxiv.org/abs/2611.36191", home)
         self.assertIn('class="rail-github" href="/about/"', home)
+
+
+class ScadsChatModelsTest(SiteTestCase):
+    LISTED = ["Qwen/Qwen3-Embedding-4B", "black-forest-labs/FLUX.2-dev", "meta-llama/Llama-3.3-70B-Instruct",
+              "new/model-not-in-info", "openai/gpt-oss-120b", "tts-1-hd"]
+    MODES = [
+        {"model_group": "Qwen/Qwen3-Embedding-4B", "mode": "embedding"},
+        {"model_group": "black-forest-labs/FLUX.2-dev", "mode": "image_generation"},
+        {"model_group": "meta-llama/Llama-3.3-70B-Instruct", "mode": "chat"},
+        {"model_group": "openai/gpt-oss-120b", "mode": "chat"},
+        {"model_group": "tts-1-hd", "mode": "audio_speech"},
+    ]
+
+    def models(self, model_info):
+        listed = self.LISTED
+
+        class FakeOpenAI:
+            def __init__(self, **kwargs):
+                self.models = self
+
+            def list(self):
+                return type("Page", (), {"data": [type("M", (), {"id": m})() for m in listed]})()
+
+        with mock.patch.object(server, "OpenAI", FakeOpenAI), \
+                mock.patch.object(server.urllib.request, "urlopen", model_info), \
+                mock.patch.object(server, "_scads_model_modes", None):
+            response = self.client.post("/api/models", json={"llm_url": "https://llm.scads.ai/v1", "api_key": ""})
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()["models"]
+
+    def test_only_chat_models_are_offered(self):
+        modes = self.MODES
+        seen = []
+
+        class Answer:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self, size=-1): return json.dumps({"data": modes}).encode()
+
+        def info(request, timeout):
+            seen.append(request.full_url)
+            return Answer()
+
+        self.assertEqual(self.models(info),
+                         ["meta-llama/Llama-3.3-70B-Instruct", "new/model-not-in-info", "openai/gpt-oss-120b"])
+        self.assertEqual(seen, ["https://llm.scads.ai/model_group/info"])
+
+    def test_all_models_when_the_info_cannot_be_read(self):
+        def offline(request, timeout):
+            raise OSError("network down")
+        self.assertEqual(self.models(offline), self.LISTED)

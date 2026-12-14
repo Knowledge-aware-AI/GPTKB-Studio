@@ -602,7 +602,48 @@ def list_models(request: ModelsRequest, http_request: Request) -> dict[str, Any]
         raise HTTPException(status_code=502, detail=f"Could not list models: {exc}") from exc
 
     models = sorted({model.id for model in response.data if getattr(model, "id", None)})
+    if request.llm_url.strip().rstrip("/").lower() == SCADS_ENDPOINT:
+        models = _scads_chat_models(models, api_key)
     return {"models": models}
+
+
+# ScaDS.AI also serves embedding, reranking, speech and image models, which
+# cannot build a knowledge base (they answer 404 or nothing). Its LiteLLM
+# proxy says what each model is for ("mode": chat, embedding, rerank,
+# image_generation, audio_speech, audio_transcription, ...): the dropdown
+# offers only chat models. Fixed address, kept for a few minutes; if it cannot
+# be read, or a model is not in it, the model is offered as before.
+SCADS_MODEL_INFO_URL = "https://llm.scads.ai/model_group/info"
+SCADS_MODEL_INFO_TTL_SECONDS = 600
+_scads_model_modes: tuple[float, dict[str, str]] | None = None
+_scads_model_modes_lock = threading.Lock()
+
+
+def _scads_model_modes_now(api_key: str) -> dict[str, str]:
+    global _scads_model_modes
+    with _scads_model_modes_lock:
+        cached = _scads_model_modes
+    if cached and time.monotonic() - cached[0] < SCADS_MODEL_INFO_TTL_SECONDS:
+        return cached[1]
+    http_request = urllib.request.Request(SCADS_MODEL_INFO_URL, headers={"Authorization": f"Bearer {api_key}"})
+    with urllib.request.urlopen(http_request, timeout=10) as response:
+        rows = json.loads(response.read(4 * 1024 * 1024)).get("data") or []
+    modes = {
+        str(row["model_group"]): str(row["mode"])
+        for row in rows
+        if isinstance(row, dict) and row.get("model_group") and isinstance(row.get("mode"), str)
+    }
+    with _scads_model_modes_lock:
+        _scads_model_modes = (time.monotonic(), modes)
+    return modes
+
+
+def _scads_chat_models(models: list[str], api_key: str) -> list[str]:
+    try:
+        modes = _scads_model_modes_now(api_key)
+    except Exception:
+        return models
+    return [model for model in models if modes.get(model, "chat") == "chat"]
 
 
 # OpenRouter's /models list (several hundred models with their metadata) is
