@@ -166,14 +166,14 @@ class StopRequested(Exception):
     pass
 
 
-# Longest elicitation answer asked for, reasoning included. Most answers need
-# a few thousand tokens, but a very popular entity (e.g. a country) can have a
-# genuine list of hundreds of facts; a model that thinks without end or gets
-# stuck in a loop would otherwise write until its own limit (65,536 tokens on
-# ScaDS.AI, minutes per request). A cut-off answer is not asked again
-# (llm_errors.cut_off_error); of one cut off by this limit, the facts before
-# the first repeated one are kept.
-ELICITATION_MAX_TOKENS = 32768
+# Longest elicitation answer asked for, reasoning included. Genuine answers
+# need a few thousand tokens; every answer seen running into this limit was a
+# model thinking without end or stuck in a loop (going round one relation, then
+# inventing variations), which would otherwise write until its own limit
+# (65,536 tokens on ScaDS.AI, minutes per request). A cut-off answer is not
+# asked again (llm_errors.cut_off_error); of one cut off by this limit, the
+# facts before the first repeated one are kept.
+ELICITATION_MAX_TOKENS = 16384
 
 
 OPENAI_URL = "https://api.openai.com/v1"
