@@ -166,12 +166,14 @@ class StopRequested(Exception):
     pass
 
 
-# Longest elicitation answer asked for, reasoning included. Even "Many" facts
-# need only a few thousand tokens; a model that rambles or thinks without end
-# would otherwise write until its own limit (65,536 tokens on ScaDS.AI, minutes
-# per request) and still give no usable answer. A cut-off answer is not asked
-# again (llm_errors.cut_off_error).
-ELICITATION_MAX_TOKENS = 16384
+# Longest elicitation answer asked for, reasoning included. Most answers need
+# a few thousand tokens, but a very popular entity (e.g. a country) can have a
+# genuine list of hundreds of facts; a model that thinks without end or gets
+# stuck in a loop would otherwise write until its own limit (65,536 tokens on
+# ScaDS.AI, minutes per request). A cut-off answer is not asked again
+# (llm_errors.cut_off_error); of one cut off by this limit, the facts before
+# the first repeated one are kept.
+ELICITATION_MAX_TOKENS = 32768
 
 
 OPENAI_URL = "https://api.openai.com/v1"
@@ -419,6 +421,13 @@ class LLMClient:
             if role == "elicitation":
                 cut_off = cut_off_error(response, self.model_label(role))
                 if cut_off is not None:
+                    limit = request_args.get(cap_field)
+                    completion = getattr(getattr(response, "usage", None), "completion_tokens", None)
+                    if limit and (completion is None or completion >= limit):
+                        cut_off = ContextWindowExceeded(
+                            f"the answer of {self.model_label(role)} reached GPTKB Studio's answer limit of "
+                            f"{limit:,} tokens", cut_off.text, at_answer_limit=True,
+                        )
                     raise cut_off
             return response.choices[0].message.content or ""
 
@@ -1028,29 +1037,50 @@ class DisambiguatedKBCRunner:
 
         explored = stored = 0
         for entity, output, error in self._fan_out("elicitation", entities, build):
+            facts = None
+            limit_note = None
             if isinstance(error, ContextWindowExceeded) and error.text:
                 # A cut-off answer is usually unparsable, but a model may have
-                # finished the JSON and gone on talking: keep what parses. A
-                # list that runs into the length limit itself is not kept:
-                # an answer that long means the model got stuck in a loop
-                # (repeating facts, then inventing variations of them).
+                # finished the JSON and gone on talking: keep what parses.
                 try:
-                    if not isinstance(P.parse_elicitation(error.text), P.SalvagedFacts):
-                        output, error = error.text, None
+                    parsed = P.parse_elicitation(error.text)
                 except Exception:
-                    pass
+                    parsed = None
+                if parsed is not None and not isinstance(parsed, P.SalvagedFacts):
+                    facts, error = parsed, None
+                elif parsed and error.at_answer_limit:
+                    # A list that ran into the answer limit: a very popular
+                    # entity's genuine list, or a model stuck in a loop
+                    # (repeating facts, then inventing variations of them).
+                    # The facts before the first repeated one are kept.
+                    kept = P.before_first_repeat(parsed)
+                    if kept:
+                        dropped = len(parsed) - len(kept)
+                        limit_note = (
+                            f"The answer for {entity['label']} ran into the answer limit of "
+                            f"{ELICITATION_MAX_TOKENS:,} tokens; keeping its {len(kept)} complete facts"
+                            + (f" before the first repeated one ({dropped} after it dropped: the model may have "
+                               f"got stuck in a loop)." if dropped else ".")
+                        )
+                        facts, error = kept, None
             try:
                 if error:
                     raise error
-                facts = P.parse_elicitation(output or "")
+                if facts is None:
+                    facts = P.parse_elicitation(output or "")
             except Exception as exc:
                 if isinstance(exc, ContextWindowExceeded):
                     # The same prompt does not fit next time either.
                     self.db.execute("UPDATE entities SET status = 'failed' WHERE id = ?", (entity["id"],))
                     self._record_failure(entity["label"], "context_window", str(exc), exc.text)
+                    advice = (
+                        "the model may have thought too long or got stuck in a loop: turning its thinking off, "
+                        "fewer triples per entity or another model avoids this"
+                        if exc.at_answer_limit else
+                        "a model with a larger context window, fewer triples per entity or a shorter prompt avoids this"
+                    )
                     self._log(
-                        f"Giving up on {entity['label']}: {exc}. Asking again would fail the same way; a model "
-                        f"with a larger context window, fewer triples per entity or a shorter prompt avoids this.",
+                        f"Giving up on {entity['label']}: {exc}. Asking again would fail the same way; {advice}.",
                         "error",
                     )
                     self.db.commit()
@@ -1071,7 +1101,9 @@ class DisambiguatedKBCRunner:
                     )
                 self.db.commit()
                 continue
-            if isinstance(facts, P.SalvagedFacts):
+            if limit_note:
+                self._log(limit_note, "warning")
+            elif isinstance(facts, P.SalvagedFacts):
                 distinct = len({(f["subject"], f["predicate"], f["object"]) for f in facts})
                 repeats = f" ({len(facts)} with repeats)" if distinct != len(facts) else ""
                 self._log(

@@ -450,14 +450,47 @@ class RunnerTest(unittest.TestCase):
         self.assertTrue(any(re.search(r"broke off in the middle; keeping its \d+ distinct complete facts", m)
                             for m in warnings))
 
-    def test_list_that_runs_into_the_length_limit_is_not_kept(self):
-        def looping(user, fake):
+    def test_list_cut_off_by_the_model_window_is_not_kept(self):
+        def window_full(user, fake):
             full = fake("elicitation", "", user)
-            raise ContextWindowExceeded("cut off at the length limit", text=full[: full.rindex("}") - 3])
-        db, events, calls = self.run_with_elicitation(looping)
+            raise ContextWindowExceeded("cut off at the model's window", text=full[: full.rindex("}") - 3])
+        db, events, calls = self.run_with_elicitation(window_full)
         self.assertEqual(len(calls), 1)  # given up at once, as for any cut-off answer
         self.assertEqual(db.execute("SELECT COUNT(*) FROM triples").fetchone()[0], 0)
         self.assertEqual(db.execute("SELECT stage FROM failures").fetchall(), [("context_window",)])
+
+    def at_limit(self, text):
+        return ContextWindowExceeded("the answer reached GPTKB Studio's answer limit", text=text, at_answer_limit=True)
+
+    def test_long_list_cut_off_by_the_answer_limit_is_kept(self):
+        def long_list(user, fake):
+            full = fake("elicitation", "", user)
+            raise self.at_limit(full[: full.rindex("}") - 3])
+        db, events, calls = self.run_with_elicitation(long_list)
+        self.assertEqual(db.execute("SELECT COUNT(*) FROM failures").fetchone()[0], 0)
+        self.assertGreater(db.execute("SELECT COUNT(*) FROM triples").fetchone()[0], 0)
+        warnings = [e["message"] for e in events if e["type"] == "log" and e.get("level") == "warning"]
+        self.assertTrue(any("ran into the answer limit" in m and "repeated" not in m for m in warnings))
+
+    def test_looping_list_is_kept_only_up_to_the_first_repeat(self):
+        loop = ('[{"s": "Hammurabi", "p": "instanceOf", "o": "king"}, '
+                '{"s": "Hammurabi", "p": "ruled", "o": "Babylon"}, '
+                '{"s": "Hammurabi", "p": "war", "o": "Battle of the Land of the Hittites"}, '
+                '{"s": "Hammurabi", "p": "ruled", "o": "Babylon"}, '
+                '{"s": "Hammurabi", "p": "war", "o": "Battle of the Land of the Hittite ruler"}, '
+                '{"s": "Hammurabi", "p": "war", "o": "Battle of the La')
+        db, events, calls = self.run_with_elicitation(lambda user, fake: (_ for _ in ()).throw(self.at_limit(loop)))
+        objects = [r[0] for r in db.execute("SELECT object_label FROM triples WHERE subject_id = 'E0' ORDER BY seq")]
+        self.assertEqual(objects, ["king", "Babylon", "Battle of the Land of the Hittites"])
+        warnings = [e["message"] for e in events if e["type"] == "log" and e.get("level") == "warning"]
+        self.assertTrue(any("before the first repeated one (2 after it dropped" in m for m in warnings))
+
+    def test_answer_limit_without_facts_gives_up_with_fitting_advice(self):
+        db, events, calls = self.run_with_elicitation(
+            lambda user, fake: (_ for _ in ()).throw(self.at_limit("Let me think about Hammurabi. First")))
+        self.assertEqual(db.execute("SELECT stage FROM failures").fetchall(), [("context_window",)])
+        errors = [e["message"] for e in events if e["type"] == "log" and e.get("level") == "error"]
+        self.assertTrue(any("turning its thinking off" in m for m in errors))
 
     def test_cut_off_answer_that_parses_is_kept(self):
         def cut_off(user, fake):

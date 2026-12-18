@@ -235,8 +235,9 @@ def _first_json_value(text: str) -> Any:
 
 class SalvagedFacts(list):
     """The complete facts of an answer that broke off in the middle of its
-    list. Kept only when the endpoint ended the answer early (e.g. Qwen3.8-27B
-    on ScaDS.AI); one that ran into the length limit is not (see the runner)."""
+    list: kept when the endpoint ended the answer early (e.g. Qwen3.8-27B on
+    ScaDS.AI); of one that ran into the run's answer limit, only the facts
+    before the first repeated one (see the runner)."""
 
 
 def _salvage_list(text: str) -> SalvagedFacts | None:
@@ -260,6 +261,21 @@ def _salvage_list(text: str) -> SalvagedFacts | None:
             break  # the object the answer broke off in
         items.append(item)
     return items if any(isinstance(item, dict) for item in items) else None
+
+
+def before_first_repeat(facts: list[dict[str, str]]) -> list[dict[str, str]]:
+    """The facts up to the first one that repeats an earlier one: where a
+    model that got stuck in a loop starts going round (it then also invents
+    variations of its facts, which no duplicate check catches)."""
+    seen: set[tuple[str, str, str]] = set()
+    kept = []
+    for fact in facts:
+        key = (fact["subject"], fact["predicate"], fact["object"])
+        if key in seen:
+            break
+        seen.add(key)
+        kept.append(fact)
+    return kept
 
 
 def parse_elicitation(text: str) -> list[dict[str, str]]:

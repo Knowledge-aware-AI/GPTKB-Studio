@@ -25,11 +25,13 @@ CONTEXT_PHRASES = (
 
 class ContextWindowExceeded(Exception):
     """The prompt, or prompt plus answer, does not fit the model. `text` is
-    the cut-off answer, if one came back."""
+    the cut-off answer, if one came back. `at_answer_limit`: the answer was
+    cut off by the run's own limit on answer length, not by the model."""
 
-    def __init__(self, message: str, text: str | None = None) -> None:
+    def __init__(self, message: str, text: str | None = None, at_answer_limit: bool = False) -> None:
         super().__init__(message)
         self.text = text
+        self.at_answer_limit = at_answer_limit
 
 
 def context_window_error(exc: Exception, model: str) -> ContextWindowExceeded | None:

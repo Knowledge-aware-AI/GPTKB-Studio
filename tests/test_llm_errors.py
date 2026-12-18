@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from app import server
-from app.disambig.runner import DisambigConfig, LLMClient, StopRequested
+from app.disambig.runner import ELICITATION_MAX_TOKENS, DisambigConfig, LLMClient, StopRequested
 from app.llm_errors import (
     ContextWindowExceeded,
     EndpointUnusable,
@@ -160,14 +160,23 @@ class RequestShapeTest(unittest.TestCase):
         llm, sent = self.client("https://openrouter.ai/api/v1", [self.answer(), self.answer()])
         llm.chat("elicitation", "", "facts")
         llm.chat("ner", "system", "user")
-        self.assertEqual(sent[0]["max_tokens"], 16384)
+        self.assertEqual(sent[0]["max_tokens"], ELICITATION_MAX_TOKENS)
         self.assertNotIn("max_tokens", sent[1])  # NER/NED answers are short anyway
 
     def test_openai_takes_max_completion_tokens(self):
         llm, sent = self.client("https://api.openai.com/v1", [self.answer()])
         llm.chat("elicitation", "", "facts")
-        self.assertEqual(sent[0]["max_completion_tokens"], 16384)
+        self.assertEqual(sent[0]["max_completion_tokens"], ELICITATION_MAX_TOKENS)
         self.assertNotIn("max_tokens", sent[0])
+
+    def test_answer_cut_off_by_the_cap_says_so(self):
+        cut = SimpleNamespace(choices=[SimpleNamespace(finish_reason="length", message=SimpleNamespace(content='[{"s": "a'))],
+                              usage=SimpleNamespace(prompt_tokens=281, completion_tokens=ELICITATION_MAX_TOKENS))
+        llm, sent = self.client("https://openrouter.ai/api/v1", [cut])
+        with self.assertRaises(ContextWindowExceeded) as caught:
+            llm.chat("elicitation", "", "facts")
+        self.assertTrue(caught.exception.at_answer_limit)
+        self.assertIn(f"GPTKB Studio's answer limit of {ELICITATION_MAX_TOKENS:,} tokens", str(caught.exception))
 
     def test_small_context_window_asks_again_without_the_cap(self):
         too_small = status_error(400, "This model's maximum context length is 8192 tokens. "
